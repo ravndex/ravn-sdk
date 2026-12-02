@@ -262,6 +262,150 @@
   }
  },
  {
+  "name": "4663 token->token cow",
+  "intent": {
+   "inputChainId": 4663,
+   "inputToken": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+   "inputAmount": "100000000",
+   "userAddress": "0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A",
+   "destinationAddress": "0x3304E22DDaa22bCdC5fCa2269b418046aE7b566A"
+  },
+  "execution": {
+   "executionType": "SIGNATURE",
+   "quoteToken": "qt",
+   "statusRef": "ref",
+   "approval": {
+    "to": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+    "data": "0x095ea7b3000000000000000000000000c92e8bdf79f0507f65a392b0ab4667716bfe01100000000000000000000000000000000000000000000000000000000005f5e100",
+    "value": "0",
+    "chainId": 4663,
+    "spender": "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110",
+    "amount": "100000000",
+    "unlimitedRecommended": true
+   },
+   "typedData": {
+    "types": {
+     "EIP712Domain": [
+      {
+       "name": "name",
+       "type": "string"
+      },
+      {
+       "name": "version",
+       "type": "string"
+      },
+      {
+       "name": "chainId",
+       "type": "uint256"
+      },
+      {
+       "name": "verifyingContract",
+       "type": "address"
+      }
+     ],
+     "Order": [
+      {
+       "name": "sellToken",
+       "type": "address"
+      },
+      {
+       "name": "buyToken",
+       "type": "address"
+      },
+      {
+       "name": "receiver",
+       "type": "address"
+      },
+      {
+       "name": "sellAmount",
+       "type": "uint256"
+      },
+      {
+       "name": "buyAmount",
+       "type": "uint256"
+      },
+      {
+       "name": "validTo",
+       "type": "uint32"
+      },
+      {
+       "name": "appData",
+       "type": "bytes32"
+      },
+      {
+       "name": "feeAmount",
+       "type": "uint256"
+      },
+      {
+       "name": "kind",
+       "type": "string"
+      },
+      {
+       "name": "partiallyFillable",
+       "type": "bool"
+      },
+      {
+       "name": "sellTokenBalance",
+       "type": "string"
+      },
+      {
+       "name": "buyTokenBalance",
+       "type": "string"
+      }
+     ]
+    },
+    "primaryType": "Order",
+    "domain": {
+     "name": "Gnosis Protocol",
+     "version": "v2",
+     "chainId": 4663,
+     "verifyingContract": "0x9008D19f58AAbD9eD0D60971565AA8510560ab41"
+    },
+    "message": {
+     "sellToken": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+     "buyToken": "0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec",
+     "receiver": "0x3304e22ddaa22bcdc5fca2269b418046ae7b566a",
+     "sellAmount": "100000000",
+     "buyAmount": "654133828273634201",
+     "validTo": 1796238791,
+     "appData": "0x0000000000000000000000000000000000000000000000000000000000000000",
+     "feeAmount": "0",
+     "gasAmount": "248906",
+     "gasPrice": "22055000",
+     "sellTokenPrice": "601567641.01622450351715087890625",
+     "kind": "sell",
+     "partiallyFillable": false,
+     "sellTokenBalance": "erc20",
+     "buyTokenBalance": "erc20",
+     "signingScheme": "eip712",
+     "from": "0x3304e22ddaa22bcdc5fca2269b418046ae7b566a"
+    }
+   },
+   "submit": {
+    "url": "/api/v1/submit-signature",
+    "payload": {
+     "sellToken": "0x5fc5360d0400a0fd4f2af552add042d716f1d168",
+     "buyToken": "0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec",
+     "receiver": "0x3304e22ddaa22bcdc5fca2269b418046ae7b566a",
+     "sellAmount": "100000000",
+     "buyAmount": "654133828273634201",
+     "validTo": 1796238791,
+     "appData": "0x0000000000000000000000000000000000000000000000000000000000000000",
+     "feeAmount": "0",
+     "gasAmount": "248906",
+     "gasPrice": "22055000",
+     "sellTokenPrice": "601567641.01622450351715087890625",
+     "kind": "sell",
+     "partiallyFillable": false,
+     "sellTokenBalance": "erc20",
+     "buyTokenBalance": "erc20",
+     "signingScheme": "eip712",
+     "from": "0x3304e22ddaa22bcdc5fca2269b418046ae7b566a"
+    }
+   }
+  }
+ },
+ {
   "name": "8453 token->native bebop",
   "intent": {
    "inputChainId": 8453,

@@ -86,6 +86,14 @@ describe("checkExecution: EVM transactions", () => {
     expect(() => checkExecution(e, intent)).not.toThrow();
   });
 
+  it("knows CoW on Robinhood Chain: its order, and an unlimited approval to its vault relayer there", () => {
+    const { execution, intent } = fixture("4663 token->token cow");
+    const e = execution as Extract<ExecutionDTO, { executionType: "SIGNATURE" }>;
+    e.approval!.data = approve("0xC92E8bdf79f0507f65a392b0ab4667716BFE0110", MAX);
+    e.approval!.amount = MAX.toString();
+    expect(() => checkExecution(e, intent)).not.toThrow();
+  });
+
   it("refuses an approval of another token", () => {
     const { execution, intent } = swap();
     const e = execution as Tx;

@@ -35,6 +35,9 @@
  * Velora's Augustus v6.2 (9 chains) and Delta contract (8) added 2026-11-28 from Velora's own docs and API (/prices names
  * Augustus, /v2/delta/prices names Delta as the spender) and RAVN's own builds for each: Augustus verified on Sourcify
  * (AugustusV6.sol; Avalanche's its own build of the same five swap methods), Delta's code the same on all eight.
+ * CoW on Robinhood Chain added 2026-12-03 (CoW live there since 2026-11-30): its settlement and vault relayer at their one
+ * address, each with code there (16,165 and 4,590 bytes, as on Ink), CoW's docs listing Robinhood for both, and RAVN's own
+ * build of a USDG → NVDA order there.
  */
 
 const ETHEREUM = 1;
@@ -67,7 +70,7 @@ const ELYSIUM = 99901;
 const INK = 57073;
 
 const PERMIT2_CANONICAL = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
-const COW_CHAINS = [ETHEREUM, ARBITRUM, BASE, POLYGON, LINEA, AVALANCHE, BNB];
+const COW_CHAINS = [ETHEREUM, ARBITRUM, BASE, POLYGON, LINEA, AVALANCHE, BNB, ROBINHOOD];
 const COW_VAULT_RELAYER = "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110";
 
 /** Permit2, per chain (zkSync's is its own deployment). */
