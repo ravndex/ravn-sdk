@@ -3,6 +3,18 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.42
+
+CoW Protocol on Robinhood Chain (live there since 30 Nov 2026). 0.3.0 to 0.4.41 refuse every CoW swap there: "The approval
+names a spender RAVN doesn't route through" when the user still needs to approve CoW's vault relayer, "RAVN asked for a
+signature of a kind this SDK doesn't recognise" on the order otherwise. RAVN's API offers CoW on Robinhood Chain only to 0.4.42+, so an older SDK loses that route, never a swap.
+
+### Added
+
+- CoW's settlement (`0x9008…ab41`) as a CoW order's verifying contract on Robinhood Chain, and its vault relayer
+  (`0xC92E…0110`) as a spender there that may be approved beyond the amount, as on CoW's other chains: it moves a token only
+  against the user's own signed order.
+
 ## @ravnexchange/sdk 0.4.41
 
 Velora (velora.xyz, ex-ParaSwap): Market swaps on 9 chains and gasless Delta orders on 8. 0.3.0 to 0.4.40 refuse every
