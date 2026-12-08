@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { encodeFunctionData, parseAbi } from "viem";
+import { Transaction } from "@solana/web3.js";
 import { RavnClient } from "./client";
 import { checkExecution } from "./guard";
 import { KNOWN_CONTRACTS, separateSpender } from "./guard-contracts";
@@ -28,6 +29,8 @@ import type { ExecutionDTO } from "./types";
 // isn't in RAVN's race yet.
 // Transit's one (2026-11-22): RAVN's own build (its Transit adapter) of a real, unfunded order from Transit's
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
+// Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
+// /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1322,6 +1325,99 @@ describe("checkExecution: Solana", () => {
     expect(() => checkExecution(deposit([solTransfer(OTHER, 497_500_000n), fee]), sol)).not.toThrow();
     refuses(deposit([solTransfer(OTHER, 497_500_000n), fee, solTransfer(USDC, 1n)]), sol, /to someone other than the deposit or RAVN's fee/);
     refuses(deposit([solTransfer(OTHER, 400_000_000n), fee]), sol, /doesn't pay the deposit exactly its amount/);
+  });
+});
+
+describe("checkExecution: Sunrise's stock buys (version-1 Solana transactions)", () => {
+  // The $100 buy: Sunrise's open (the user's USDC into the order), the solver's NVDA to the user (a Token-2022
+  // transferChecked on the solver's authority), Sunrise's fill. Signers: the user (fee payer), the order account,
+  // the solver. web3.js can't re-encode v1, so each case edits the bytes in place: an instruction's accounts and
+  // data, its header (program, account count, data length) and the message's compute budget are contiguous runs.
+  const FILLED = "-2 usdc->nvda sunrise (v1, the solver's fill in the same transaction)";
+  // Accounts [the solver's NVDA, NVDA, the order's NVDA account, the solver], then transferChecked's data.
+  const SOLVER_TRANSFER = "060b0402" + "0caa610b000000000006";
+  const SOLVER_HEADER = "0d040a00"; // Token-2022 (key 13), 4 accounts, 10 bytes of data
+  const BUDGET = "dc78000000000000801a0600"; // priority fee 30,940 lamports, compute limit 400,000
+  const hex = (v: bigint, n: number) => Buffer.from(le(v, n)).toString("hex");
+  const edited = (...edits: [string, string][]) => {
+    const f = fixture(FILLED);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    let bytes = Buffer.from(tx.serialized, "base64").toString("hex");
+    for (const [from, to] of edits) {
+      const at = bytes.indexOf(from);
+      expect(at >= 0 && at % 2 === 0 && bytes.indexOf(from, at + 1) === -1).toBe(true);
+      bytes = bytes.slice(0, at) + to + bytes.slice(at + from.length);
+    }
+    tx.serialized = Buffer.from(bytes, "hex").toString("base64");
+    return f;
+  };
+
+  it("holds the user to signing it: a buy built for another wallet is refused", () => {
+    const f = fixture(FILLED);
+    refuses(f.execution, { ...f.intent, userAddress: OTHER }, /isn't signed by the user's wallet/);
+  });
+
+  it("refuses the solver's transfer turned into one the user signs, and the user's USDC beyond the amount", () => {
+    const user = edited([SOLVER_TRANSFER, "060b0400" + "0caa610b000000000006"]);
+    refuses(user.execution, user.intent, /token other than the one being swapped/);
+    // The user's own USDC account, USDC, the user's authority: 100 USDC and 1 unit.
+    const usdc = edited([SOLVER_TRANSFER, "07120400" + "0c" + hex(100_000_001n, 8) + "06"]);
+    refuses(usdc.execution, usdc.intent, /more of the token than the swap's amount/);
+  });
+
+  it("refuses an approval, a change of owner, a program RAVN doesn't route through, a durable nonce", () => {
+    for (const kind of ["04", "06"]) {
+      const f = edited([SOLVER_TRANSFER, "060b0402" + kind + "aa610b000000000006"]);
+      refuses(f.execution, f.intent, /an approval, a change of owner/);
+    }
+    // Key 3 is the user's NVDA account, not a program.
+    const unknown = edited([SOLVER_HEADER, "03040a00"]);
+    refuses(unknown.execution, unknown.intent, /program RAVN doesn't route through/);
+    const nonce = edited([SOLVER_HEADER, "09040a00"], [SOLVER_TRANSFER, "060b0402" + "04000000" + "000000000000"]);
+    refuses(nonce.execution, nonce.intent, /System call RAVN's swaps never make/);
+  });
+
+  it("reads the priority fee a v1 message sets as a total in lamports", () => {
+    const cap = edited([BUDGET, hex(10_000_000n, 8) + "801a0600"]);
+    expect(() => checkExecution(cap.execution, cap.intent)).not.toThrow();
+    // Read as a price per compute unit, this would be 4,000,001 lamports over its 400,000 units, and pass.
+    const over = edited([BUDGET, hex(10_000_001n, 8) + "801a0600"]);
+    refuses(over.execution, over.intent, /priority fee is absurdly high/);
+  });
+
+  it("refuses a v1 transaction that isn't well formed", () => {
+    const f = fixture(FILLED);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const real = Buffer.from(tx.serialized, "base64");
+    tx.serialized = Buffer.concat([real, Buffer.of(0)]).toString("base64");
+    refuses(f.execution, f.intent, /signatures don't match its signers/);
+    tx.serialized = real.subarray(0, -1).toString("base64");
+    refuses(f.execution, f.intent, /signatures don't match its signers/);
+    // A compute-budget field this SDK doesn't know, and half of the priority fee's pair of bits.
+    for (const mask of ["2f000000", "0e000000"]) {
+      const g = edited(["8103010b0f000000", "8103010b" + mask]);
+      refuses(g.execution, g.intent, /compute budget is malformed/);
+    }
+    // An account index past the 20 keys the message lists.
+    const past = edited([SOLVER_TRANSFER, "140b0402" + "0caa610b000000000006"]);
+    refuses(past.execution, past.intent, /names an account it doesn't list/);
+    const v2 = edited(["8103010b0f000000", "8203010b0f000000"]);
+    refuses(v2.execution, v2.intent, /of a version this SDK can't read/);
+  });
+
+  it("refuses a v1 transaction longer than v1 allows, whose bytes an older reader takes for another transaction", () => {
+    // A legacy message: 5 SOL and 1,000 USDC from the user to a stranger.
+    const userUsdc = associatedTokenAddress(USER, USDC, TOKEN)!;
+    const drain = Buffer.from(solanaTx([solTransfer(OTHER, 5_000_000_000n), tokenIx(3, [userUsdc, OTHER, USER], 1_000_000_000n)]), "base64").subarray(65);
+    // "81 80 00": v1 with 128 signers, no instructions; or a legacy signature count of 1, its message at byte 67.
+    const both = Buffer.alloc(42 + 128 * 32 + 128 * 64);
+    both.set([0x81, 0x80, 0x00]);
+    both[41] = 128;
+    both.set(drain, 67);
+    both.set(b58decode(USER), 42 + 32 * Math.ceil((67 + drain.length - 42) / 32)); // the user among v1's signers
+    const legacy = Transaction.from(both);
+    expect([legacy.instructions.length, legacy.feePayer?.toBase58()]).toEqual([2, USER]);
+    refuses(solSwap(both.toString("base64")), SOL_INTENT, /longer than a version-1 transaction may be/);
   });
 });
 

@@ -8,7 +8,7 @@ import { RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contracts";
  * plus account rent, at most `feeCap` of it to RAVN, never another token, never an approval, a
  * change of owner or a durable nonce.
  *
- * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX) moves. The
+ * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX, Sunrise) moves. The
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
  */
@@ -145,7 +145,10 @@ export function checkSolanaTransaction(
   }
   if (toRavn > ctx.feeCap) fail("The Solana transaction pays RAVN more than its fee", { paid: toRavn.toString() });
   if (msg.feePayer === user) {
-    const priority = ((computeLimit ?? 1_400_000n) * computePrice) / 1_000_000n;
+    // A v1 transaction's own fee (a total, in lamports), plus any compute-budget price at the larger limit it may run at.
+    let limit = computeLimit ?? 1_400_000n;
+    if (msg.computeUnitLimit !== undefined && msg.computeUnitLimit > limit) limit = msg.computeUnitLimit;
+    const priority = (msg.priorityFee ?? 0n) + (limit * computePrice) / 1_000_000n;
     if (priority > PRIORITY_FEE_CAP_LAMPORTS) fail("The Solana transaction's priority fee is absurdly high", { lamports: priority.toString() });
   }
   if (strict && ctx.deposit) {
@@ -490,10 +493,13 @@ interface Message {
   signers: string[];
   /** `indexes`: each account's index among all the transaction's accounts, lookup-table ones included. */
   instructions: { program: string; accounts: (string | undefined)[]; indexes: number[]; data: Uint8Array }[];
+  /** Version 1's compute budget, set in the message itself: the priority fee is a total in lamports. */
+  priorityFee?: bigint;
+  computeUnitLimit?: bigint;
 }
 
 /**
- * A wire transaction (legacy or v0). Accounts loaded from address lookup tables can't be named
+ * A wire transaction (legacy, v0 or v1). Accounts loaded from address lookup tables can't be named
  * without an RPC, so they read as undefined: a check that needs one fails closed. Programs and
  * signers can't come from a lookup table, so those are always known.
  */
@@ -525,6 +531,17 @@ function parseMessage(b64: string): Message {
     return out;
   };
 
+  need(1);
+  // Version 1 (web3.js 1.99's MessageV1) puts the message first and its signatures after it; legacy and
+  // v0 start with the signature count, whose first byte can't have the high bit set (128+ signatures).
+  if (b[0] === 0x81) {
+    // Within v1's 4,096 bytes (web3.js's V1_TRANSACTION_SIZE_LIMIT) a v1 has under 128 signers, so its bytes
+    // can't also read as a legacy transaction: "81 80 00", 128 signers here, is a signature count of 1 to an
+    // older reader (web3.js before 1.99), with a message of anyone's choosing after it.
+    if (b.length > 4096) fail("The Solana transaction is longer than a version-1 transaction may be");
+    return parseV1(take, () => b.length - i);
+  }
+  if (b[0] & 0x80) fail("The Solana transaction is of a version this SDK can't read");
   take(64 * compactU16());
   need(1);
   const versioned = (b[i] & 0x80) !== 0;
@@ -541,6 +558,10 @@ function parseMessage(b64: string): Message {
     const data = take(compactU16());
     return { programIndex, accounts, data };
   });
+  return message(keys, numSigners, raw);
+}
+
+function message(keys: string[], numSigners: number, raw: { programIndex: number; accounts: number[]; data: Uint8Array }[]): Message {
   const instructions = raw.map(({ programIndex, accounts, data }) => {
     const program = keys[programIndex];
     if (program === undefined) fail("A Solana instruction calls a program from a lookup table");
@@ -548,6 +569,31 @@ function parseMessage(b64: string): Message {
   });
   if (keys.length === 0 || numSigners === 0) fail("The Solana transaction has no signer");
   return { feePayer: keys[0], keys, signers: keys.slice(0, numSigners), instructions };
+}
+
+// Version 1: prefix, header, config mask, blockhash, instruction and key counts, keys, the config's
+// values (only those its mask sets), every instruction's header (program, account count, data length),
+// then their accounts and data, then one signature per signer. No lookup tables: every account is a key.
+function parseV1(take: (n: number) => Uint8Array, left: () => number): Message {
+  take(1);
+  const [numSigners] = take(3);
+  const mask = u32(take(4), 0);
+  // Bits 0-1 the priority fee (both or neither), 2 the compute limit, 3 the loaded-data limit, 4 the heap.
+  if (mask & ~0x1f || (mask & 3) === 1 || (mask & 3) === 2) fail("The Solana transaction's compute budget is malformed");
+  take(32);
+  const [numInstructions, numKeys] = take(2);
+  const keys = Array.from({ length: numKeys }, () => base58(take(32)));
+  const priorityFee = mask & 3 ? u64(take(8), 0) : undefined;
+  const computeUnitLimit = mask & 4 ? BigInt(u32(take(4), 0)) : undefined;
+  if (mask & 8) take(4);
+  if (mask & 16) take(4);
+  const headers = Array.from({ length: numInstructions }, () => take(4));
+  const raw = headers.map(([programIndex, numAccounts, lo, hi]) => ({ programIndex, accounts: Array.from(take(numAccounts)), data: take(lo | (hi << 8)) }));
+  if (left() !== 64 * numSigners) fail("The Solana transaction's signatures don't match its signers");
+  if (numSigners > numKeys || raw.some((r) => r.programIndex >= numKeys || r.accounts.some((a) => a >= numKeys))) {
+    fail("The Solana transaction names an account it doesn't list");
+  }
+  return { ...message(keys, numSigners, raw), priorityFee, computeUnitLimit };
 }
 
 function base64ToBytes(b64: string): Uint8Array {

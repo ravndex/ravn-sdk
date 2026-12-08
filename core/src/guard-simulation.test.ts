@@ -24,7 +24,8 @@ interface Simulation {
 }
 
 // Real Solana /v1/execute answers (2026-10-21) and what simulating each on a mainnet RPC (Agave 4.3)
-// returned, logs dropped: Jupiter, Jupiter's order engine, OKX, 0x, Relay, Mayan.
+// returned, logs dropped: Jupiter, Jupiter's order engine, OKX, 0x, Relay, Mayan. Sunrise's two (2026-12-08):
+// its own version-1 NVDA orders ($100, the solver's fill in it; $600, the order alone), simulated the same way.
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard-solana-sim.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -320,6 +321,15 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     const f = fixture("sol->usdc jupiter");
     f.intent.inputAmount = "1";
     await refuses(f, /more SOL than the swap and its account rent/);
+  });
+
+  it("catches what reading the transaction can't: a Sunrise order taking more USDC than the swap (version 1)", async () => {
+    // Sunrise's open instruction moves the user's 100 USDC into the order; read alone, this passes for 99.999999.
+    for (const name of ["usdc->nvda sunrise (v1, filled in it)", "usdc->nvda sunrise (v1, the order alone)"]) {
+      const f = fixture(name);
+      f.intent.inputAmount = (BigInt(f.intent.inputAmount) - 1n).toString();
+      await refuses(f, /more of the token than the swap's amount/);
+    }
   });
 
   it("still runs the structural check first: a transaction it refuses never reaches the RPC", async () => {
