@@ -3,6 +3,23 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.43
+
+Sunrise (sunrise.xyz): Backpack's tokenized stocks bought with USDC on Solana. A Sunrise order is a version-1 Solana
+transaction, which 0.3.0 to 0.4.42 can't read: they refuse every Sunrise order with "The Solana transaction is cut short".
+RAVN's server runs this check on every execute, so it needs 0.4.43 before it can offer Sunrise.
+
+### Added
+
+- Version-1 Solana transactions in the check (`checkExecution`) and the simulation (`guard.solanaRpcUrl`). Every rule
+  holds as for legacy and v0: the programs called, what the user's own instructions move, no approval, change of owner
+  or durable nonce. The priority fee a v1 message sets, a total in lamports, counts toward the 0.01 SOL cap. A malformed
+  one is refused: signatures that don't match its signers, an account it doesn't list, a compute-budget field this SDK
+  doesn't know, or more than v1's 4,096 bytes (bytes that a web3.js before 1.99 could read as another transaction). An RPC that can't simulate a v1 transaction refuses it, as with any simulation that can't run.
+- Sunrise's rfq program (`HqJ8…zQHG`) among the Solana programs RAVN routes through. Like Jupiter's, its instructions
+  aren't read: a buy's open instruction moves the user's USDC into the order inside the program, so only the simulation
+  sees that amount.
+
 ## @ravnexchange/sdk 0.4.42
 
 CoW Protocol on Robinhood Chain (live there since 30 Nov 2026). 0.3.0 to 0.4.41 refuse every CoW swap there: "The approval
