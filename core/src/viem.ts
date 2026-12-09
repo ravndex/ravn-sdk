@@ -17,6 +17,8 @@ type ChainLike = { id: number; name: string; nativeCurrency: { name: string; sym
 /** The parts of a viem wallet client (createWalletClient, or wagmi's getWalletClient) these handlers use. */
 export interface ViemWalletClient {
   account?: Account;
+  /** viem's default wait between checks (ms). */
+  pollingInterval?: number;
   getChainId(): Promise<number>;
   switchChain(args: { id: number }): Promise<void>;
   sendTransaction(args: {
@@ -33,15 +35,17 @@ export interface ViemWalletClient {
   /** EIP-5792: without these three, nothing is batched. */
   getCapabilities?(args: { chainId: number }): Promise<{ atomic?: { status?: string } }>;
   sendCalls?(args: { chain: ChainLike; calls: { to: Hex; data: Hex; value: bigint }[]; forceAtomic: boolean }): Promise<{ id: string }>;
-  waitForCallsStatus?(args: { id: string; timeout: number }): Promise<{ status?: string; statusCode: number; receipts?: { transactionHash: Hex }[] }>;
+  waitForCallsStatus?(args: { id: string; timeout: number; pollingInterval?: number }): Promise<{ status?: string; statusCode: number; receipts?: { transactionHash: Hex }[] }>;
 }
 
 /** The parts of a viem public client (createPublicClient, or wagmi's getPublicClient) these handlers use. */
 export interface ViemPublicClient {
   chain?: { id: number; name: string; nativeCurrency: { name: string; symbol: string; decimals: number }; rpcUrls: { default: { http: readonly string[] } } };
+  /** viem's default wait between checks (ms). */
+  pollingInterval?: number;
   estimateGas(args: { account: Hex; to: Hex; data: Hex; value: bigint }): Promise<bigint>;
   call(args: { to: Hex; data: Hex }): Promise<{ data?: Hex }>;
-  waitForTransactionReceipt(args: { hash: Hex; onReplaced?: (replacement: { reason: string }) => void }): Promise<{ status: string; transactionHash: Hex }>;
+  waitForTransactionReceipt(args: { hash: Hex; onReplaced?: (replacement: { reason: string }) => void; pollingInterval?: number }): Promise<{ status: string; transactionHash: Hex }>;
   getBlock(): Promise<{ timestamp: bigint; number: bigint | null; baseFeePerGas: bigint | null }>;
   getBalance(args: { address: Hex }): Promise<bigint>;
   getCode(args: { address: Hex }): Promise<Hex | undefined>;
@@ -83,6 +87,26 @@ const BATCH_REFUSED_BEFORE_PROMPT = new Set([-32601, 4200, 5700, 5710, 5740, 576
 // that ended unclearly or was refused).
 const batchSupport = new Map<string, string | undefined>();
 const noBatch = new Set<string>();
+// The question still waiting per wallet + chain, shared by warmBatchSupport and sendCalls. Dropped once
+// answered or after 3 s, so a question that never comes back is asked again at the swap.
+const batchAsks = new Map<string, Promise<string | undefined>>();
+const ATOMIC = new Set(["supported", "ready"]);
+
+/** The wallet's atomic-batch status for this account and chain (undefined on an error), one question at a time. */
+function askAtomic(w: ViemWalletClient, key: string, chainId: number): Promise<string | undefined> {
+  const waiting = batchAsks.get(key);
+  if (waiting) return waiting;
+  const asking = w.getCapabilities!({ chainId }).then((caps) => caps?.atomic?.status, () => undefined);
+  const drop = () => void (batchAsks.get(key) === asking && batchAsks.delete(key));
+  batchAsks.set(key, asking);
+  void asking.then(drop);
+  (setTimeout(drop, 3_000) as { unref?: () => void }).unref?.();
+  return asking;
+}
+
+// viem waits 4 s between checks on Ethereum and on any chain defined without a block time: at most 1 s
+// here. A faster default (or a chain's preconfirmation polling) is left alone.
+const atMostASecond = (client: { pollingInterval?: number } | undefined) => ((client?.pollingInterval ?? 0) > 1_000 ? { pollingInterval: 1_000 } : {});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -222,7 +246,7 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
       if (!client) throw new Error(`No public client for chain ${chainId}, so this transaction's receipt can't be read`);
       // Cancelled or replaced by another transaction (not just repriced): this one never ran.
       let replaced = false;
-      const receipt = await client.waitForTransactionReceipt({ hash: hash as Hex, onReplaced: (r) => void (replaced ||= r.reason !== "repriced") });
+      const receipt = await client.waitForTransactionReceipt({ hash: hash as Hex, onReplaced: (r) => void (replaced ||= r.reason !== "repriced"), ...atMostASecond(client) });
       return replaced ? { status: "reverted", transactionHash: hash } : receipt;
     },
 
@@ -288,12 +312,13 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
       let atomic: string | undefined;
       try {
         if (!batchSupport.has(key)) {
-          // Over WalletConnect the question is a round trip to a phone that may never answer.
-          const caps = await within(w.getCapabilities({ chainId }), 3_000).catch(() => null);
-          batchSupport.set(key, caps?.atomic?.status);
+          // Over WalletConnect the question is a round trip to a phone that may never answer: 3 s, and no
+          // answer counts as no batching for this page's life. A warm-up's yes lands here first.
+          const status = await within(askAtomic(w, key, chainId), 3_000);
+          if (!batchSupport.has(key)) batchSupport.set(key, status ?? undefined);
         }
         atomic = batchSupport.get(key);
-        if ((atomic !== "supported" && atomic !== "ready") || noBatch.has(key)) return null;
+        if (!ATOMIC.has(atomic ?? "") || noBatch.has(key)) return null;
         const { timestamp } = await client.getBlock();
         // The chain's next block, by its own clock (the device's can be minutes off).
         const next = timestamp + (chainId === ETHEREUM ? 12n : 2n);
@@ -324,7 +349,7 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
         noBatch.add(key);
         throw unclear();
       }
-      const result = await w.waitForCallsStatus({ id, timeout: 10 * 60_000 }).catch(() => null);
+      const result = await w.waitForCallsStatus({ id, timeout: 10 * 60_000, ...atMostASecond(w) }).catch(() => null);
       if (!result) throw unclear(id);
       const hashes = (result.receipts ?? []).map((r) => r.transactionHash).filter(Boolean);
       if (result.status === "failure" && result.statusCode === 400 && !hashes.length) {
@@ -362,4 +387,24 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
     },
   };
   return handlers;
+}
+
+/**
+ * Asks the wallet now whether it can batch on `chainId`, so the swap doesn't wait for the answer when the
+ * user taps (a wallet can take seconds). Call it when the quote is shown, for a browser-extension wallet:
+ * over WalletConnect the question is a round trip to the phone. It never switches chain and never throws.
+ * Only a yes is kept; anything else leaves the question to the swap, as without this.
+ */
+export async function warmBatchSupport(walletClient: ViemHandlersOptions["walletClient"], chainId: number): Promise<void> {
+  try {
+    const w = typeof walletClient === "function" ? await walletClient() : walletClient;
+    const address = w.account?.address;
+    if (!address || !w.getCapabilities) return;
+    const key = `${address}:${chainId}`.toLowerCase();
+    if (batchSupport.has(key)) return;
+    const status = await askAtomic(w, key, chainId);
+    if (status && ATOMIC.has(status) && !batchSupport.has(key)) batchSupport.set(key, status);
+  } catch {
+    // not connected, or no answer: nothing kept
+  }
 }
