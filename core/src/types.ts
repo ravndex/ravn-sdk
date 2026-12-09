@@ -25,6 +25,11 @@ export interface QuoteDTO extends Schema<"QuoteDTO"> {}
 
 export interface AlternativeQuoteDTO extends Schema<"AlternativeQuoteDTO"> {}
 
+/** A `call` route's final calls on the output chain, who makes them, Relay's signed order and where the
+ * money goes if a step fails (`destinationCall` on a quote, an alternative or an execution). Check it
+ * before your user signs; on RAVN's own route (`hops`), check execute()'s, never the quote's. */
+export interface DestinationCallDTO extends Schema<"DestinationCallDTO"> {}
+
 /** The slippage protection on a quote. With `noMinimum: true` there is no guaranteed minimum: show
  * that to the user before they send funds. */
 export interface SlippageDTO extends Schema<"SlippageDTO"> {}

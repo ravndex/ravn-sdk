@@ -3,6 +3,23 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.45
+
+Types for RAVN's API of 2026-12-09: the final calls of a `call` route, and its revert error.
+
+### Added
+
+- `destinationCall` on `QuoteDTO`, `AlternativeQuoteDTO` and every `ExecutionDTO` (type `DestinationCallDTO`): the
+  calls that run on the output chain, `runBy`, `targetCaller`, Relay's signed order (`relayOrder`) and `onFailure`,
+  where the money goes if a step fails. Check it before your user signs; on RAVN's own route (`hops`), check
+  execute()'s, never the quote's.
+- `CALL_REVERTED` in `RavnErrorCode`: a quote whose `call` reverts, with the revert in `details.revertData`.
+
+### Changed
+
+- The response types follow the live spec again: `sunrise` is a venue id and `transit` no longer one, and key signup
+  answers 403. Request params still take any venue id.
+
 ## @ravnexchange/sdk 0.4.44
 
 The viem add-on (`@ravnexchange/sdk/viem`) gets the wallet open and the swap seen sooner, as RAVN's own app now does.

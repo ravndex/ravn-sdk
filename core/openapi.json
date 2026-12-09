@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "RAVN Swap API",
-    "version": "2026-11-19",
-    "description": "Cross-chain swap quoting and execution across 20 chains and every live venue (GET /api/v1/health lists them), including native (non-wrapped) Bitcoin as either source or destination. Free, self-serve, 0% protocol fee. Two ways to call it: the REST API below (works with no signup, an optional x-api-key raises your rate limit) or the pay-per-call x402 variant (see the /api/v1/x402/* paths) for agents that skip API-key signup entirely.",
+    "version": "2026-12-09",
+    "description": "Cross-chain swap quoting and execution across 20 chains and every live venue (GET /api/v1/health lists them), including native (non-wrapped) Bitcoin as either source or destination. Free, 0% protocol fee. Two ways to call it: the REST API below (works with no signup, an optional x-api-key raises your rate limit) or the pay-per-call x402 variant (see the /api/v1/x402/* paths) for agents that skip API-key signup entirely.",
     "x-guidance": "Standard flow: POST /api/v1/quote to get a quoteToken and expected output for a swap between any two supported chains/tokens (including native Bitcoin as source or destination). Then POST /api/v1/execute with that quoteToken to receive one of three shapes tagged by executionType: TRANSACTION (sign & broadcast yourself), SIGNATURE (sign and POST to /api/v1/submit-signature, RAVN submits), or DEPOSIT (send the origin asset to the returned address); a Hinkal private quote first answers AUTHORIZE (have the paying wallet sign it and call /api/v1/execute again with authorization and signature, until the TRANSACTION comes back). Poll POST /api/v1/status with execute's quoteToken + statusRef (GET still works for small tokens). RAVN's multi-step routes (venue.id compose) list every venue they run through in hops[] (two or three) and return a packed statusRef — the user signs or sends only the first step. RAVN never custodies funds — execute only returns what the caller's own wallet needs to sign and broadcast.",
     "contact": {
       "email": "hello@ravn.exchange"
@@ -20,7 +20,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "x-api-key",
-        "description": "Optional. Omit it entirely to call anonymously (rate-limited by caller IP). A self-serve key from POST /api/v1/keys raises the limit; it does not gate access — nothing here requires signup. Send your public key (rvn_live_…, safe in a browser) or your secret key (rvn_sk_…, servers only); changing your key's settings needs the secret key."
+        "description": "Optional. Omit it entirely to call anonymously (rate-limited by caller IP). A key from the RAVN team (message https://t.me/Fatfreddy1) raises the limit and carries your fee; it does not gate access — nothing here requires a key. Send your public key (rvn_live_…, safe in a browser) or your secret key (rvn_sk_…, servers only); changing your key's settings needs the secret key."
       }
     },
     "schemas": {
@@ -82,11 +82,11 @@
           "flowrouter",
           "mancer",
           "khalani",
-          "transit",
           "breez",
           "cctp",
           "velora",
-          "velora_delta"
+          "velora_delta",
+          "sunrise"
         ]
       },
       "ErrorCode": {
@@ -96,6 +96,7 @@
           "UNSUPPORTED_TOKEN",
           "UNSUPPORTED_CHAIN",
           "NO_LIQUIDITY",
+          "CALL_REVERTED",
           "QUOTE_EXPIRED",
           "QUOTE_INVALID",
           "QUOTE_NOT_EXECUTABLE",
@@ -364,6 +365,10 @@
             },
             "description": "On RAVN's multi-step routes, every venue the route runs through, in order. The user signs or sends only the first step."
           },
+          "destinationCall": {
+            "$ref": "#/components/schemas/DestinationCallDTO",
+            "description": "A `call` quote's final calls on the output chain and its refund terms; not on a preview."
+          },
           "alternatives": {
             "type": "array",
             "items": {
@@ -404,6 +409,10 @@
           "quoteToken": {
             "type": "string",
             "description": "Pass to POST /v1/execute to run THIS route instead of the primary quote."
+          },
+          "destinationCall": {
+            "$ref": "#/components/schemas/DestinationCallDTO",
+            "description": "A `call` quote's final calls on the output chain and its refund terms; not on a preview."
           },
           "pickable": {
             "type": "boolean",
@@ -689,6 +698,10 @@
                 "type": "string",
                 "const": "TRANSACTION"
               },
+              "destinationCall": {
+                "$ref": "#/components/schemas/DestinationCallDTO",
+                "description": "A `call`'s final calls and refund terms, as this execution runs them (see QuoteDTO.destinationCall)."
+              },
               "sandbox": {
                 "type": "boolean",
                 "const": true,
@@ -783,6 +796,10 @@
                 "type": "string",
                 "const": "SIGNATURE"
               },
+              "destinationCall": {
+                "$ref": "#/components/schemas/DestinationCallDTO",
+                "description": "A `call`'s final calls and refund terms, as this execution runs them (see QuoteDTO.destinationCall)."
+              },
               "quoteToken": {
                 "type": "string",
                 "description": "Use this one, not the quote's, for /v1/submit-signature and every later call."
@@ -844,6 +861,10 @@
               "executionType": {
                 "type": "string",
                 "const": "DEPOSIT"
+              },
+              "destinationCall": {
+                "$ref": "#/components/schemas/DestinationCallDTO",
+                "description": "A `call`'s final calls and refund terms, as this execution runs them (see QuoteDTO.destinationCall)."
               },
               "quoteToken": {
                 "type": "string",
@@ -1182,6 +1203,106 @@
         "additionalProperties": false,
         "description": "The quote's slippage protection. `isFirm`: a firm price, no slippage possible. `guaranteedMin`: the minimum output in base units, when the venue gives one. `noMinimum: true`: there is no guaranteed minimum, so `bps` protects nothing; tell the user before they send."
       },
+      "DestinationCallDTO": {
+        "type": "object",
+        "properties": {
+          "chainId": {
+            "type": "number",
+            "description": "The chain the calls run on."
+          },
+          "runBy": {
+            "type": "string",
+            "description": "The venue's contract that runs `calls`: Relay's router, or Across's handler."
+          },
+          "targetCaller": {
+            "type": "string",
+            "description": "Who your target sees as msg.sender: Across's handler (Relay's router hands it everything), else Relay's router."
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "to": {
+                  "type": "string"
+                },
+                "data": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "to",
+                "data",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "description": "What `runBy` runs, in order, as the order or message holds it. Where your call takes everything that arrives, it is wrapped, and the venue's contract writes the amount in when it runs (it reads 0 here); otherwise it carries its amount."
+          },
+          "relayOrder": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "data": {
+                "type": "object",
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "id",
+              "data"
+            ],
+            "additionalProperties": false,
+            "description": "Relay's signed order: `id` is its EIP-712 struct hash (Relay's getOrderId), which a direct route's deposit names."
+          },
+          "onFailure": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "when": {
+                  "type": "string",
+                  "enum": [
+                    "first_leg",
+                    "fill"
+                  ]
+                },
+                "chainId": {
+                  "type": "number"
+                },
+                "token": {
+                  "type": "string"
+                },
+                "address": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "when",
+                "chainId",
+                "token",
+                "address"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Where the money goes instead when a step fails: the route's refund terms, net of the venue's fees. `first_leg`: RAVN's first step (from Bitcoin or Solana) misses. `fill`: the venue doesn't fill, or your call reverts with the fill; where several are listed, the venue pays one of them. `token` as the venue names it."
+          }
+        },
+        "required": [
+          "chainId",
+          "runBy",
+          "targetCaller",
+          "calls",
+          "onFailure"
+        ],
+        "additionalProperties": false,
+        "description": "How a `call` route ends on the output chain, exactly as RAVN read it in the venue's signed order (Relay) or deposit message (Across) before quoting; absent where RAVN couldn't read its calls and refunds. On RAVN's two-step route from Bitcoin or Solana, /v1/execute's copy is the one its deposit runs. Not on a preview (`executable: false`)."
+      },
       "NormalizedStatus": {
         "type": "string",
         "enum": [
@@ -1452,11 +1573,11 @@
                         "flowrouter",
                         "mancer",
                         "khalani",
-                        "transit",
                         "breez",
                         "cctp",
                         "velora",
-                        "velora_delta"
+                        "velora_delta",
+                        "sunrise"
                       ]
                     }
                   },
@@ -1496,11 +1617,11 @@
                         "flowrouter",
                         "mancer",
                         "khalani",
-                        "transit",
                         "breez",
                         "cctp",
                         "velora",
-                        "velora_delta"
+                        "velora_delta",
+                        "sunrise"
                       ]
                     }
                   },
@@ -1536,7 +1657,7 @@
                     "type": "boolean"
                   },
                   "call": {
-                    "description": "End the swap with a call into a contract on the output chain — a vault deposit, a perps or privacy-pool deposit — instead of paying outputToken to destinationAddress. outputToken (an ERC-20 on an EVM chain) is what the call receives, and outputAmount is how much: with exactAmount, exactly that, and your user sends only what the venue needs for it (input.amount, at most inputAmount; from an EVM chain or Solana nothing or about 1 bp comes back to leftoverTo (from Bitcoin, see below), on the same chain a swap's small surplus); without it, what the venue expects to deliver from inputAmount after its own costs (at least its floor, the minimum shown), all of it into the call: on Relay into Ethereum, Base, Arbitrum, Optimism and Polygon its router hands the whole fill to Across's handler, which runs the call with its balance (amountAt marks where); into Relay's other chains the call takes a fixed amount under its floor and the rest goes to leftoverTo. The venue runs, in order: approve target for the amount, call target with data (the amount written as a uint256 at byte amountAt, the 4-byte selector included — 4 for deposit(uint256 assets, address receiver)), set the approval back to 0, and send anything unspent to leftoverTo (default destinationAddress, else userAddress). The call is made by the venue's contract (Relay's router, Across's handler), not your user, so data must name your user as the owner of whatever it creates: anything credited to the caller can be taken by the next one. Every call fails or succeeds with the fill: if it reverts, the venue refunds the input on the input chain, or (Relay) may pay outputToken to destinationAddress, else userAddress, on the output chain instead. leftoverTo may not be the target or a venue's shared contract. Only contracts RAVN has registered on your key may be called (target and function selector, per chain); ask RAVN to register one. Before quoting, RAVN checks the venue's order or message runs exactly these calls, runs the fill against the chain, and returns no quote unless it succeeds and leaves the venue's contracts holding none of the token, none of the target's shares and no approval. Races Relay and Across (EVM or Solana input, Across from EVM chains; from Solana, set destinationAddress to your user's EVM address); not to or from Ink yet. From Bitcoin, RAVN's own route into Ethereum, Base, Arbitrum, Optimism or Polygon (Avalanche and Monad with exactAmount only): NEAR swaps the BTC into that chain's USDC paying a strict Relay deposit, whose signed order runs the call; set destinationAddress to your user's EVM address there (a refund on that chain, and anything left, go to it) and refundAddress to their Bitcoin address. Your fee is taken inside Relay's order, in outputToken before the call gets the rest (fee shows it), so your user's Bitcoin payment is one plain transfer. With exactAmount your user sends input.amount, which carries a margin so the price can move while the BTC confirms. Into a contract RAVN registered to take a leftover (a vault, at slippageBps up to 3%), NEAR swaps all of it and Relay's order puts exactly exactAmount into the call and sends the rest to leftoverTo in outputToken, in the same transaction; the margin is then about 3% at Auto (about 1.33 times slippageBps plus 0.4%), and inputAmount must cover it. Otherwise (any privacy pool), nothing is paid beside the deposit: input.amount includes up to slippageBps (2% when omitted), NEAR buys only what the call needs and returns the rest to refundAddress minus its refund fee (currently about 1,900 sats), so a smaller surplus isn't returned; there, a lower slippageBps loses less on small amounts, but if the price moves past it the deposit is refunded instead. With exactAmount, the route that needs the least input wins, gas included; each alternative shows its own inputAmount. A call quote can't be re-priced at /v1/execute after it expires: quote again.",
+                    "description": "End the swap with a call into a contract on the output chain — a vault deposit, a perps or privacy-pool deposit — instead of paying outputToken to destinationAddress. outputToken (an ERC-20 on an EVM chain) is what the call receives, and outputAmount is how much: with exactAmount, exactly that, and your user sends only what the venue needs for it (input.amount, at most inputAmount; from an EVM chain or Solana nothing or about 1 bp comes back to leftoverTo (from Bitcoin, see below), on the same chain a swap's small surplus); without it, what the venue expects to deliver from inputAmount after its own costs (at least its floor, the minimum shown), all of it into the call: on Relay into Ethereum, Base, Arbitrum, Optimism and Polygon, and into Robinhood Chain from another chain, its router hands the whole fill to Across's handler, which runs the call with its balance (amountAt marks where); into Relay's other chains the call takes a fixed amount under its floor and the rest goes to leftoverTo. The venue runs, in order: approve target for the amount, call target with data (the amount written as a uint256 at byte amountAt, the 4-byte selector included — 4 for deposit(uint256 assets, address receiver)), set the approval back to 0, and send anything unspent to leftoverTo (default destinationAddress, else userAddress). The call is made by the venue's contract (Relay's router, Across's handler), not your user, so data must name your user as the owner of whatever it creates: anything credited to the caller can be taken by the next one. Every call fails or succeeds with the fill: if it reverts, the venue refunds the input on the input chain, or (Relay) may pay outputToken to destinationAddress, else userAddress, on the output chain instead. leftoverTo may not be the target or a venue's shared contract. Only contracts RAVN has registered on your key may be called (target and function selector, per chain); ask RAVN to register one. Before quoting, RAVN checks the venue's order or message runs exactly these calls, runs the fill against the chain, and returns no quote unless it succeeds and leaves the venue's contracts holding none of the token, none of the target's shares and no approval. When no route quotes because the call itself reverts with an error, run as the venue would, the answer is 422 CALL_REVERTED with the target's revert data (a revert with no data still answers NO_LIQUIDITY). Each executable quote, alternative and execution carries destinationCall where RAVN could read it: the calls the venue's contract runs on the output chain as RAVN read them in Relay's signed order or Across's message, who your target sees as the caller, Relay's order, and onFailure, the route's refund terms (on a two-step route from Bitcoin or Solana, execute's copy is the one its deposit runs). Races Relay and Across (EVM or Solana input, Across from EVM chains; from Solana, set destinationAddress to your user's EVM address); not to or from Ink yet. From Bitcoin, RAVN's own route into Ethereum, Base, Arbitrum, Optimism or Polygon (Avalanche and Monad with exactAmount only), or into USDG on Robinhood Chain: NEAR swaps the BTC into that chain's USDC (on Robinhood Chain, its USDG) paying a strict Relay deposit, whose signed order runs the call; set destinationAddress to your user's EVM address there (a refund on that chain, and anything left, go to it) and refundAddress to their Bitcoin address. Your fee is taken inside Relay's order, in outputToken before the call gets the rest (fee shows it), so your user's Bitcoin payment is one plain transfer. With exactAmount your user sends input.amount, which carries a margin so the price can move while the BTC confirms. Into a contract RAVN registered to take a leftover (a vault, at slippageBps up to 3%), NEAR swaps all of it and Relay's order puts exactly exactAmount into the call and sends the rest to leftoverTo in outputToken, in the same transaction; the margin is then about 3% at Auto (about 1.33 times slippageBps plus 0.4%), and inputAmount must cover it. Otherwise (any privacy pool), nothing is paid beside the deposit: input.amount includes up to slippageBps (2% when omitted), NEAR buys only what the call needs and returns the rest to refundAddress minus its refund fee (currently about 1,900 sats), so a smaller surplus isn't returned; there, a lower slippageBps loses less on small amounts, but if the price moves past it the deposit is refunded instead. From Solana (native SOL) into Base, or into USDG on Robinhood Chain, without exactAmount, RAVN's own route can also win: NEAR or Mayan swaps the SOL into Base USDC paying a strict Relay deposit, whose signed order runs the call (into Robinhood Chain, after bridging the USDC there; the call takes all of it, as into Base). Set destinationAddress to your user's EVM address and leave refundAddress out (or set it to the sending wallet). Its execution is a DEPOSIT (send it before deposit.expiresAt) or a TRANSACTION. A miss on the first step refunds the sending wallet on Solana, in SOL or in the Solana USDC it was swapped into; a miss on Relay's step pays Base USDC on Base (or outputToken on the output chain, if the call itself reverts) to destinationAddress, so into Robinhood Chain use an address your user controls on Base too. Your fee is taken inside Relay's order. With exactAmount, the route that needs the least input wins, gas included; each alternative shows its own inputAmount. A call quote can't be re-priced at /v1/execute after it expires: quote again.",
                     "type": "object",
                     "properties": {
                       "target": {
@@ -1625,6 +1746,16 @@
           },
           "404": {
             "description": "No liquidity for this pair/amount. `error.details` carries { routeType, eligibleVenues, excludedVenues } — eligibleVenues is pre-exclusion, and excludedVenues echoes back the request's excludeVenues (plus every venue its onlyVenues left out) so a caller who excluded every eligible venue can tell that apart from genuine no-liquidity. The lists also cover the steps of multi-step routes, whose venues eligibleVenues doesn't name: leaving out a step's venue drops that route.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "CALL_REVERTED: no route, and your `call` itself reverts with an error when run as the venue would run it (a revert with no data still answers 404). `error.details` carries { chainId, target, caller, amount, revertData, reason? }: who made the call (the venue's contract), with how much of outputToken, and the target's revert data (hex, at most 1 KB; `reason` only for a plain Error(string)).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1785,7 +1916,7 @@
             }
           },
           "503": {
-            "description": "VENUE_RATE_LIMITED: the venue is rate-limiting RAVN; or UNAVAILABLE: a call with this Idempotency-Key is still being answered. Retry the same call after `error.details.retryAfterSec`.",
+            "description": "VENUE_RATE_LIMITED: the venue is rate-limiting RAVN; or UNAVAILABLE: a call with this Idempotency-Key is still being answered, or RAVN couldn't record the Safe a swap from Bitcoin pays, so it gave out no deposit address (nothing was sent). Retry the same call after `error.details.retryAfterSec`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2074,7 +2205,7 @@
               "type": "string",
               "pattern": "^0x[0-9a-fA-F]{64}$"
             },
-            "description": "Only where a fee the swap carries (fee.bps > 0) was paid in a transaction RAVN can't otherwise find; every other venue proves its fee itself. Two-hop (compose) routes: the hop-1 transaction you broadcast (not needed when hop 1 is gasless, submitted via /v1/submit-signature: its venue's record of the trade proves the fee) — unless the execution has a fee.transaction (some two-hop routes into or out of Arc): then that payment's hash, as next, even when it was batched with the swap. A fee RAVN collects beside the swap (the execution's fee.transaction: Rift, private swaps, Eco, Layerswap, Mayan routes paying no referrer, and those two-hop routes) on an EVM chain: the on-chain hash of the transaction that carried that payment (its own, or the batch or relay that included it — not a batch id or a userOpHash) — send it on every status call (RAVN keeps it once that payment has confirmed); not needed when it rode in the swap's own transaction and you poll with that hash. Until RAVN can read that transaction, a delivered swap is answered `processing` (up to 15 minutes after execute), so keep polling. Without it nothing is owed on that swap: its status is still reported, and RAVN stops waiting for the fee a day after execute."
+            "description": "EVM only (0x…): from Solana or Bitcoin, leave it out. Only where a fee the swap carries (fee.bps > 0) was paid in a transaction RAVN can't otherwise find; every other venue proves its fee itself. Two-hop (compose) routes from an EVM chain: the hop-1 transaction you broadcast (not needed when hop 1 is gasless, submitted via /v1/submit-signature: its venue's record of the trade proves the fee) — unless the execution has a fee.transaction (some two-hop routes into or out of Arc): then that payment's hash, as next, even when it was batched with the swap. A fee RAVN collects beside the swap (the execution's fee.transaction: Rift, private swaps, Eco, Layerswap, Mayan routes paying no referrer, and those two-hop routes) on an EVM chain: the on-chain hash of the transaction that carried that payment (its own, or the batch or relay that included it — not a batch id or a userOpHash) — send it on every status call (RAVN keeps it once that payment has confirmed); not needed when it rode in the swap's own transaction and you poll with that hash. Until RAVN can read that transaction, a delivered swap is answered `processing` (up to 15 minutes after execute), so keep polling. Without it nothing is owed on that swap: its status is still reported, and RAVN stops waiting for the fee a day after execute."
           }
         ],
         "responses": {
@@ -2149,7 +2280,7 @@
                     "description": "statusRef from /v1/execute (compose packed handle, or a deposit address) or from /v1/submit-signature; with none, the origin tx hash (the txHash /v1/submit-transaction returned, when execute carried `submit`). Prefer POST /v1/status — GET with a large compose quoteToken can 431."
                   },
                   "txHash": {
-                    "description": "Only where a fee the swap carries (fee.bps > 0) was paid in a transaction RAVN can't otherwise find; every other venue proves its fee itself. Two-hop (compose) routes: the hop-1 transaction you broadcast (not needed when hop 1 is gasless, submitted via /v1/submit-signature: its venue's record of the trade proves the fee) — unless the execution has a fee.transaction (some two-hop routes into or out of Arc): then that payment's hash, as next, even when it was batched with the swap. A fee RAVN collects beside the swap (the execution's fee.transaction: Rift, private swaps, Eco, Layerswap, Mayan routes paying no referrer, and those two-hop routes) on an EVM chain: the on-chain hash of the transaction that carried that payment (its own, or the batch or relay that included it — not a batch id or a userOpHash) — send it on every status call (RAVN keeps it once that payment has confirmed); not needed when it rode in the swap's own transaction and you poll with that hash. Until RAVN can read that transaction, a delivered swap is answered `processing` (up to 15 minutes after execute), so keep polling. Without it nothing is owed on that swap: its status is still reported, and RAVN stops waiting for the fee a day after execute.",
+                    "description": "EVM only (0x…): from Solana or Bitcoin, leave it out. Only where a fee the swap carries (fee.bps > 0) was paid in a transaction RAVN can't otherwise find; every other venue proves its fee itself. Two-hop (compose) routes from an EVM chain: the hop-1 transaction you broadcast (not needed when hop 1 is gasless, submitted via /v1/submit-signature: its venue's record of the trade proves the fee) — unless the execution has a fee.transaction (some two-hop routes into or out of Arc): then that payment's hash, as next, even when it was batched with the swap. A fee RAVN collects beside the swap (the execution's fee.transaction: Rift, private swaps, Eco, Layerswap, Mayan routes paying no referrer, and those two-hop routes) on an EVM chain: the on-chain hash of the transaction that carried that payment (its own, or the batch or relay that included it — not a batch id or a userOpHash) — send it on every status call (RAVN keeps it once that payment has confirmed); not needed when it rode in the swap's own transaction and you poll with that hash. Until RAVN can read that transaction, a delivered swap is answered `processing` (up to 15 minutes after execute), so keep polling. Without it nothing is owed on that swap: its status is still reported, and RAVN stops waiting for the fee a day after execute.",
                     "type": "string",
                     "pattern": "^0x[0-9a-fA-F]{64}$"
                   }
@@ -2642,7 +2773,8 @@
     "/api/v1/keys": {
       "post": {
         "operationId": "createApiKey",
-        "summary": "Self-serve API key signup — instant, no review",
+        "summary": "API key signup: closed, keys come from the RAVN team",
+        "description": "Self-serve signup is closed: this answers 403 FORBIDDEN with `details.contact`. Message https://t.me/Fatfreddy1 on Telegram for a key. You can call every other endpoint without a key meanwhile (rate-limited by IP). The 201 below is what an issued key looks like.",
         "tags": [
           "API Keys"
         ],
@@ -2748,6 +2880,16 @@
           },
           "400": {
             "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signup is closed: message the RAVN team (details.contact) for a key",
             "content": {
               "application/json": {
                 "schema": {
@@ -2989,11 +3131,11 @@
                         "flowrouter",
                         "mancer",
                         "khalani",
-                        "transit",
                         "breez",
                         "cctp",
                         "velora",
-                        "velora_delta"
+                        "velora_delta",
+                        "sunrise"
                       ]
                     }
                   },
@@ -3033,11 +3175,11 @@
                         "flowrouter",
                         "mancer",
                         "khalani",
-                        "transit",
                         "breez",
                         "cctp",
                         "velora",
-                        "velora_delta"
+                        "velora_delta",
+                        "sunrise"
                       ]
                     }
                   },
