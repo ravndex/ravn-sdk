@@ -3,7 +3,7 @@ import { createPublicClient, createWalletClient, custom, http } from "viem";
 import { base } from "viem/chains";
 import { RavnClient } from "./client";
 import { executeAndTrack, SentUnclearError } from "./execute-and-track";
-import { viemHandlers } from "./viem";
+import { viemHandlers, warmBatchSupport } from "./viem";
 import type { ViemPublicClient, ViemWalletClient } from "./viem";
 
 type Hex = `0x${string}`;
@@ -253,6 +253,77 @@ describe("viemHandlers: sendCalls (one confirmation)", () => {
 
     const reverted = wallet({ waitForCallsStatus: vi.fn(async () => ({ status: "failure", statusCode: 500, receipts: [{ transactionHash: SWAP_HASH }] })) });
     await expect(handlersFor(reverted, publicClient()).sendCalls!(batch)).resolves.toEqual([SWAP_HASH]);
+  });
+});
+
+describe("warmBatchSupport (asking about batching while the quote is shown)", () => {
+  const batch = [approve, swap];
+
+  it("keeps a yes, so the swap batches without asking again, and never switches chain", async () => {
+    const w = wallet({}, 1); // on Ethereum; the quote is on Base
+    await warmBatchSupport(w, BASE);
+    expect(w.getCapabilities).toHaveBeenCalledWith({ chainId: BASE });
+    expect(w.switchChain).not.toHaveBeenCalled();
+    await expect(handlersFor(w, publicClient()).sendCalls!(batch)).resolves.toEqual([SWAP_HASH]);
+    expect(w.getCapabilities).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["a no", vi.fn(async () => ({ atomic: { status: "unsupported" } }))],
+    ["an error", vi.fn(async () => Promise.reject(new Error("locked")))],
+  ])("keeps nothing from %s: the swap asks again, as without it", async (_, early) => {
+    const w = wallet({ getCapabilities: early });
+    await warmBatchSupport(w, BASE);
+    w.getCapabilities = vi.fn(async () => ({ atomic: { status: "supported" } }));
+    await expect(handlersFor(w, publicClient()).sendCalls!(batch)).resolves.toEqual([SWAP_HASH]);
+    expect(w.getCapabilities).toHaveBeenCalledOnce();
+  });
+
+  it("shares a question still waiting with a swap tapped meanwhile", async () => {
+    let answer!: (caps: { atomic: { status: string } }) => void;
+    const w = wallet({ getCapabilities: vi.fn(() => new Promise((r) => (answer = r))) });
+    const warming = warmBatchSupport(w, BASE);
+    const sending = handlersFor(w, publicClient()).sendCalls!(batch);
+    // The swap is waiting on the question by now (its chain check done); a second question would leave
+    // the first unanswered and this test hanging.
+    await vi.waitFor(() => expect(w.getChainId).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    answer({ atomic: { status: "supported" } });
+    await warming;
+    await expect(sending).resolves.toEqual([SWAP_HASH]);
+    expect(w.getCapabilities).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing, and never throws, without an account, without EIP-5792, or with no wallet", async () => {
+    await expect(warmBatchSupport({ ...wallet(), account: undefined }, BASE)).resolves.toBeUndefined();
+    await expect(warmBatchSupport(wallet({ getCapabilities: undefined }), BASE)).resolves.toBeUndefined();
+    await expect(warmBatchSupport(() => Promise.reject(new Error("not connected")), BASE)).resolves.toBeUndefined();
+  });
+});
+
+describe("viemHandlers: checks for landing at most a second apart", () => {
+  it("passes 1 s where viem's default is slower, and leaves a faster default alone", async () => {
+    const slow = publicClient({ pollingInterval: 4_000 });
+    await handlersFor(wallet(), slow).waitForReceipt(SWAP_HASH, BASE);
+    expect(slow.waitForTransactionReceipt.mock.calls[0][0]).toMatchObject({ pollingInterval: 1_000 });
+    const fast = publicClient({ pollingInterval: 500 });
+    await handlersFor(wallet(), fast).waitForReceipt(SWAP_HASH, BASE);
+    expect(fast.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
+ 
+    // A chain viem checks on preconfirmation (200 ms) keeps it, whatever the client's own interval.
+    const preconf = publicClient({ pollingInterval: 4_000, chain: { ...publicClient().chain, experimental_preconfirmationTime: 200 } });
+    await handlersFor(wallet(), preconf).waitForReceipt(SWAP_HASH, BASE);
+    expect(preconf.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
+    // A client that doesn't say: viem's own default, as before.
+    const unknown = publicClient();
+    await handlersFor(wallet(), unknown).waitForReceipt(SWAP_HASH, BASE);
+    expect(unknown.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
+  });
+
+  it("does the same for a batch's status", async () => {
+    const slow = wallet({ pollingInterval: 4_000 });
+    await handlersFor(slow, publicClient()).sendCalls!([approve, swap]);
+    expect(slow.waitForCallsStatus).toHaveBeenCalledWith({ id: "batch-1", timeout: 600_000, pollingInterval: 1_000 });
   });
 });
 

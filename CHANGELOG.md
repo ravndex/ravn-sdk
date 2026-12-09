@@ -3,6 +3,22 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.44
+
+The viem add-on (`@ravnexchange/sdk/viem`) gets the wallet open and the swap seen sooner, as RAVN's own app now does.
+
+### Added
+
+- `warmBatchSupport(walletClient, chainId)`: asks the wallet whether it can batch (EIP-5792) while the quote is shown,
+  so tapping Swap doesn't wait for the answer (MetaMask took 2.3 s). Call it for a browser-extension wallet; over
+  WalletConnect the question is a round trip to the phone. It never switches chain and never throws, and only a yes is
+  kept: anything else leaves the question to the swap, as before. A swap tapped while it waits shares the same question.
+
+### Changed
+
+- Receipts and a batch's status are checked at least once a second. viem waits 4 s between checks on Ethereum and on
+  any chain defined without a block time (Robinhood Chain, Elysium, HyperEVM, Arc). A faster default is left alone.
+
 ## @ravnexchange/sdk 0.4.43
 
 Sunrise (sunrise.xyz): Backpack's tokenized stocks bought with USDC on Solana. A Sunrise order is a version-1 Solana
