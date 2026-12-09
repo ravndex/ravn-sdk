@@ -309,6 +309,15 @@ describe("viemHandlers: checks for landing at most a second apart", () => {
     const fast = publicClient({ pollingInterval: 500 });
     await handlersFor(wallet(), fast).waitForReceipt(SWAP_HASH, BASE);
     expect(fast.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
+ 
+    // A chain viem checks on preconfirmation (200 ms) keeps it, whatever the client's own interval.
+    const preconf = publicClient({ pollingInterval: 4_000, chain: { ...publicClient().chain, experimental_preconfirmationTime: 200 } });
+    await handlersFor(wallet(), preconf).waitForReceipt(SWAP_HASH, BASE);
+    expect(preconf.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
+    // A client that doesn't say: viem's own default, as before.
+    const unknown = publicClient();
+    await handlersFor(wallet(), unknown).waitForReceipt(SWAP_HASH, BASE);
+    expect(unknown.waitForTransactionReceipt.mock.calls[0][0]).not.toHaveProperty("pollingInterval");
   });
 
   it("does the same for a batch's status", async () => {

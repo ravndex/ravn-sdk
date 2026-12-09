@@ -40,7 +40,14 @@ export interface ViemWalletClient {
 
 /** The parts of a viem public client (createPublicClient, or wagmi's getPublicClient) these handlers use. */
 export interface ViemPublicClient {
-  chain?: { id: number; name: string; nativeCurrency: { name: string; symbol: string; decimals: number }; rpcUrls: { default: { http: readonly string[] } } };
+  chain?: {
+    id: number;
+    name: string;
+    nativeCurrency: { name: string; symbol: string; decimals: number };
+    rpcUrls: { default: { http: readonly string[] } };
+    /** viem waits this long between receipt checks on such a chain, before the client's pollingInterval. */
+    experimental_preconfirmationTime?: number;
+  };
   /** viem's default wait between checks (ms). */
   pollingInterval?: number;
   estimateGas(args: { account: Hex; to: Hex; data: Hex; value: bigint }): Promise<bigint>;
@@ -105,8 +112,8 @@ function askAtomic(w: ViemWalletClient, key: string, chainId: number): Promise<s
 }
 
 // viem waits 4 s between checks on Ethereum and on any chain defined without a block time: at most 1 s
-// here. A faster default (or a chain's preconfirmation polling) is left alone.
-const atMostASecond = (client: { pollingInterval?: number } | undefined) => ((client?.pollingInterval ?? 0) > 1_000 ? { pollingInterval: 1_000 } : {});
+// here, given the wait viem would use. A faster one is left alone.
+const atMostASecond = (viemWait: number | undefined) => ((viemWait ?? 0) > 1_000 ? { pollingInterval: 1_000 } : {});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -246,7 +253,7 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
       if (!client) throw new Error(`No public client for chain ${chainId}, so this transaction's receipt can't be read`);
       // Cancelled or replaced by another transaction (not just repriced): this one never ran.
       let replaced = false;
-      const receipt = await client.waitForTransactionReceipt({ hash: hash as Hex, onReplaced: (r) => void (replaced ||= r.reason !== "repriced"), ...atMostASecond(client) });
+      const receipt = await client.waitForTransactionReceipt({ hash: hash as Hex, onReplaced: (r) => void (replaced ||= r.reason !== "repriced"), ...atMostASecond(client.chain?.experimental_preconfirmationTime || client.pollingInterval) });
       return replaced ? { status: "reverted", transactionHash: hash } : receipt;
     },
 
@@ -349,7 +356,7 @@ export function viemHandlers(options: ViemHandlersOptions): ExecuteAndTrackHandl
         noBatch.add(key);
         throw unclear();
       }
-      const result = await w.waitForCallsStatus({ id, timeout: 10 * 60_000, ...atMostASecond(w) }).catch(() => null);
+      const result = await w.waitForCallsStatus({ id, timeout: 10 * 60_000, ...atMostASecond(w.pollingInterval) }).catch(() => null);
       if (!result) throw unclear(id);
       const hashes = (result.receipts ?? []).map((r) => r.transactionHash).filter(Boolean);
       if (result.status === "failure" && result.statusCode === 400 && !hashes.length) {
