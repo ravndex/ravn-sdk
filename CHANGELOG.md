@@ -14,7 +14,8 @@ Kamino's vaults are permissionless: a tampered answer could have sent your user'
   Re7 USDC, Steakhouse USDC or Allez USDC. RAVN's transactions load the vault from its own lookup table, so the check
   holds that table and that entry to the vault, and needs no RPC to do it. With `guard.solanaRpcUrl`, the simulation also
   checks the vault the RPC loads.
-- Any other vault is refused, so a vault RAVN adds to its Earn catalog later needs an SDK release first.
+- Any other vault is refused, so a vault RAVN adds to its Earn catalog later needs an SDK release first. So does a vault
+  whose lookup table Kamino replaces.
 
 ## @ravnexchange/sdk 0.4.46
 

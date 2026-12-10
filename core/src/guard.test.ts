@@ -1551,6 +1551,25 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     }
   });
 
+  it("reads the vault's lookup across several tables: every table's writable entries first, then every read-only one", () => {
+    for (const name of KAMINO) {
+      // An attacker's table ahead of the vault's own, its entry 1 loaded read-only: every loaded account's place shifts.
+      const twoTables = (account1: (staticKeys: number, writable: number) => number | undefined) =>
+        edited(name, (ixs, at, staticKeys, m) => {
+          const writable = m.addressTableLookups[0].writableIndexes.length;
+          m.addressTableLookups.unshift({ accountKey: new PublicKey(OTHER), writableIndexes: [7], readonlyIndexes: [1] });
+          for (const ix of ixs) ix.accountKeyIndexes = ix.accountKeyIndexes.map((i) => (i < staticKeys ? i : i < staticKeys + writable ? i + 1 : i + 2));
+          const moved = account1(staticKeys, writable);
+          if (moved !== undefined) ixs[at].accountKeyIndexes[1] = moved;
+        });
+      const kept = twoTables(() => undefined);
+      expect(() => checkExecution(kept.execution, kept.intent)).not.toThrow();
+      for (const f of [twoTables((s) => s), twoTables((s, w) => s + 1 + w)]) {
+        refuses(f.execution, f.intent, /Kamino vault call is into a vault RAVN doesn't list/);
+      }
+    }
+  });
+
   it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
     const split = (extra: bigint) =>
       edited("-2 kv-alusdc->usdc kamino (withdraw from its lending markets)", (ixs, at) => {
