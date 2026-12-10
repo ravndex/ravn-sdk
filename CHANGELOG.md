@@ -3,6 +3,19 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.46
+
+Kamino Earn (kamino.com) vaults on Solana: a vault's token straight into its shares, or the shares straight back, in one
+transaction with RAVN's fee inside. 0.3.0 to 0.4.45 refuse every one with "The Solana transaction calls a program RAVN
+doesn't route through", so RAVN's API leaves Kamino out of their quotes.
+
+### Added
+
+- Kamino's Earn vault program (`Kvau…FLjd`) among the Solana programs RAVN routes through. Like Jupiter's and Sunrise's,
+  its instructions aren't read: a deposit moves the user's token into the vault, and a withdraw burns the user's shares,
+  inside the program, so only the simulation (`guard.solanaRpcUrl`) sees those amounts. The rest of the transaction is
+  checked as before: RAVN's fee is paid in the input token (the shares, on a withdraw), and no other program is called.
+
 ## @ravnexchange/sdk 0.4.45
 
 Types for RAVN's API of 2026-12-09: the final calls of a `call` route, and its revert error.

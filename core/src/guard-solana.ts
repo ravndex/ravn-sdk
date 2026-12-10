@@ -8,7 +8,7 @@ import { RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contracts";
  * plus account rent, at most `feeCap` of it to RAVN, never another token, never an approval, a
  * change of owner or a durable nonce.
  *
- * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX, Sunrise) moves. The
+ * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX, Sunrise, Kamino) moves. The
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
  */

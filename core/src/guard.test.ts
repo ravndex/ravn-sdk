@@ -31,6 +31,9 @@ import type { ExecutionDTO } from "./types";
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
 // Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
 // /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
+// Kamino's three (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API, with RAVN's 25 bp
+// fee inside) for Allez USDC, in /v1/execute's shape: a 100 USDC deposit, and two withdraws by a public holder of its
+// shares, 50 (from the vault's idle cash) and 5,000 (through its lending markets).
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1418,6 +1421,33 @@ describe("checkExecution: Sunrise's stock buys (version-1 Solana transactions)",
     const legacy = Transaction.from(both);
     expect([legacy.instructions.length, legacy.feePayer?.toBase58()]).toEqual([2, USER]);
     refuses(solSwap(both.toString("base64")), SOL_INTENT, /longer than a version-1 transaction may be/);
+  });
+});
+
+describe("checkExecution: Kamino Earn deposits and withdraws", () => {
+  const KAMINO = [
+    "-2 usdc->kv-alusdc kamino (deposit)",
+    "-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)",
+    "-2 kv-alusdc->usdc kamino (withdraw from its lending markets)",
+  ];
+
+  it("refuses the same transaction with Kamino's vault program swapped for another", () => {
+    const kvault = Buffer.from(b58decode("KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd"));
+    for (const name of KAMINO) {
+      const f = fixture(name);
+      const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+      const bytes = Buffer.from(tx.serialized, "base64");
+      const at = bytes.indexOf(kvault);
+      expect(at > 0 && bytes.indexOf(kvault, at + 1) === -1).toBe(true);
+      Buffer.from(b58decode(OTHER)).copy(bytes, at);
+      tx.serialized = bytes.toString("base64");
+      refuses(f.execution, f.intent, /program RAVN doesn't route through/);
+    }
+  });
+
+  it("holds a withdraw's fee to the shares being sold", () => {
+    const f = fixture(KAMINO[1]);
+    refuses(f.execution, { ...f.intent, inputToken: USDC }, /token other than the one being swapped/);
   });
 });
 

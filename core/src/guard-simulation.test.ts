@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { RavnClient } from "./client";
-import { verifyExecution } from "./guard";
+import { checkExecution, verifyExecution } from "./guard";
 import type { SwapIntent } from "./guard";
 import { UnsafeExecutionError } from "./types";
 import type { ExecutionDTO } from "./types";
@@ -26,6 +26,8 @@ interface Simulation {
 // Real Solana /v1/execute answers (2026-10-21) and what simulating each on a mainnet RPC (Agave 4.3)
 // returned, logs dropped: Jupiter, Jupiter's order engine, OKX, 0x, Relay, Mayan. Sunrise's two (2026-12-08):
 // its own version-1 NVDA orders ($100, the solver's fill in it; $600, the order alone), simulated the same way.
+// Kamino's three (2026-12-10): RAVN's own Allez USDC deposit (100 USDC) and withdraws (50 and 5,000 shares, by a public
+// holder of them), with RAVN's fee inside, simulated the same way.
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard-solana-sim.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -328,6 +330,18 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     for (const name of ["usdc->nvda sunrise (v1, filled in it)", "usdc->nvda sunrise (v1, the order alone)"]) {
       const f = fixture(name);
       f.intent.inputAmount = (BigInt(f.intent.inputAmount) - 1n).toString();
+      await refuses(f, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("catches what reading the transaction can't: a Kamino deposit or withdraw taking more than the swap", async () => {
+    // The vault program moves the user's USDC in (deposit) or burns the user's shares (withdraw): read alone, each
+    // passes for one unit less than what it takes.
+    for (const name of ["usdc->kv-alusdc kamino (deposit)", "kv-alusdc->usdc kamino (withdraw from the vault's cash)", "kv-alusdc->usdc kamino (withdraw from its lending markets)"]) {
+      const f = fixture(name);
+      const held = (list: TokenBalance[]) => list.filter((b) => b.owner === f.intent.userAddress && b.mint === f.intent.inputToken).reduce((n, b) => n + BigInt(b.uiTokenAmount.amount), 0n);
+      f.intent.inputAmount = (held(f.simulation.preTokenBalances) - held(f.simulation.postTokenBalances) - 1n).toString();
+      expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
       await refuses(f, /more of the token than the swap's amount/);
     }
   });
