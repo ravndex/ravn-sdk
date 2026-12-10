@@ -1331,6 +1331,9 @@ describe("checkExecution: Solana", () => {
     expect(() => checkExecution(deposit([solTransfer(OTHER, 497_500_000n), fee]), sol)).not.toThrow();
     refuses(deposit([solTransfer(OTHER, 497_500_000n), fee, solTransfer(USDC, 1n)]), sol, /to someone other than the deposit or RAVN's fee/);
     refuses(deposit([solTransfer(OTHER, 400_000_000n), fee]), sol, /doesn't pay the deposit exactly its amount/);
+    // Kamino's vault calls are read, not listed, but a deposit still calls nothing beside the token, system and memo programs.
+    const kamino = { program: "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd", accounts: [USER], data: [0xf2, 0x23, 0xc6, 0x89, 0x52, 0xe1, 0xf2, 0xb6, ...le(1n, 8)] };
+    refuses(deposit([solTransfer(OTHER, 497_500_000n), fee, kamino]), sol, /calls a program besides the token, system and memo programs/);
   });
 });
 
