@@ -31,9 +31,10 @@ import type { ExecutionDTO } from "./types";
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
 // Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
 // /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
-// Kamino's three (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API, with RAVN's 25 bp
-// fee inside) for Allez USDC, in /v1/execute's shape: a 100 USDC deposit, and two withdraws by a public holder of its
-// shares, 50 (from the vault's idle cash) and 5,000 (through its lending markets).
+// Kamino's four (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
+// /v1/execute's shape: with RAVN's 25 bp fee inside, a 100 USDC deposit and two withdraws by a public holder of its shares,
+// 50 (from the vault's idle cash) and 5,000 (through its lending markets); without a fee, as RAVN's own app builds it,
+// another holder's withdraw of every share, which closes the emptied share account back to the holder.
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1429,6 +1430,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     "-2 usdc->kv-alusdc kamino (deposit)",
     "-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)",
     "-2 kv-alusdc->usdc kamino (withdraw from its lending markets)",
+    "-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
   ];
 
   it("refuses the same transaction with Kamino's vault program swapped for another", () => {
@@ -1448,6 +1450,19 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   it("holds a withdraw's fee to the shares being sold", () => {
     const f = fixture(KAMINO[1]);
     refuses(f.execution, { ...f.intent, inputToken: USDC }, /token other than the one being swapped/);
+  });
+
+  it("refuses a withdraw of every share that closes the emptied share account to someone else", () => {
+    const f = fixture(KAMINO[3]);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const bytes = Buffer.from(tx.serialized, "base64");
+    // The last instruction, CloseAccount: its destination and owner are the user (key 0), then its one byte of data.
+    const close = Buffer.from([0, 0, 1, 9]);
+    const at = bytes.indexOf(close);
+    expect(at > 0 && bytes.indexOf(close, at + 1) === -1).toBe(true);
+    bytes[at] = 1; // destination: key 1, not the user
+    tx.serialized = bytes.toString("base64");
+    refuses(f.execution, f.intent, /closes the user's account to someone else/);
   });
 });
 
