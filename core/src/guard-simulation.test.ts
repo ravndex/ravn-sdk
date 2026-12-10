@@ -349,6 +349,8 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       "kv-alusdc->usdc kamino (withdraw from its lending markets)",
       "kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
       "kv-alusdc->usdc kamino (withdraw of every share with RAVN's fee, its account closed)",
+      "kv-alsol->sol kamino (withdraw from the vault's cash)",
+      "kv-alsol->sol kamino (withdraw from the vault's cash, with a fee)",
     ]) {
       const f = fixture(name);
       const held = (list: TokenBalance[]) => list.filter((b) => b.owner === f.intent.userAddress && b.mint === f.intent.inputToken).reduce((n, b) => n + BigInt(b.uiTokenAmount.amount), 0n);

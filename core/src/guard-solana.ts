@@ -156,10 +156,11 @@ export function checkSolanaTransaction(
       const from = acct(deposit ? 6 : 7);
       const amount = u64(data, 8);
       if (owns(user, from, ctx.inputToken)) tokenOut += amount;
-      else if (deposit && owns(user, from, vault.token)) {
+      else if (deposit && vault.token !== WSOL_MINT && owns(user, from, vault.token)) {
         // Any token into a vault: Jupiter's swap, the last venue call before it, pays the user's own account for the vault's
         // token at least its floor, or fails, and this deposit takes no more than that from it. One swap pays one deposit.
         // What the swap sells, from the user's own account for the input token, counts toward the swap's amount instead.
+        // Not into a SOL vault: RAVN swaps into none (Jupiter would unwrap what it pays).
         if (!swap || swap.user !== user || swap.to !== from || (swap.mint !== undefined && swap.mint !== vault.token) || amount > swap.floor || !owns(user, swap.source, ctx.inputToken)) {
           fail("The Solana transaction's Kamino deposit takes more of the vault's token than a Jupiter swap just before it is sure to pay in", { from });
         }

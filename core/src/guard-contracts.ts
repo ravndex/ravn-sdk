@@ -447,9 +447,11 @@ export const SOLANA_PROGRAMS: ReadonlySet<string> = new Set([
  * needs an SDK release first.
  */
 const USDC_SOLANA = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const WSOL = "So11111111111111111111111111111111111111112";
 export const KAMINO_VAULTS: ReadonlyMap<string, { table: string; token: string }> = new Map([
   ["DWSXb18xZApz29vnQpgR2m6MynCT7PznaXt7Ut7M7KaP", { table: "GzavHphVhGp9PERAfT3NcQwFesevQD386puHtVtsbq6m", token: USDC_SOLANA }], // RWA USDC
   ["HJFEPRRRLBfJBfSJaC69r3nMYskViL9Yy1QLLAqjvnW", { table: "BgHMQJfd6St3ep9DnE3Us3ZvAYnSGJc9tAk6Gqdptgn4", token: USDC_SOLANA }], // Plume x Re7 USDC
   ["HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E", { table: "9p2oT9J6BojHigd3V5qXzrwsQf4dtgMgLxtrzLVR3rwu", token: USDC_SOLANA }], // Steakhouse USDC
   ["A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo", { table: "3osWgkMSKLEfaKweW8EhuMyS6jqnNc7mzcxWFJrDXH29", token: USDC_SOLANA }], // Allez USDC
+  ["A1so1bPD3W1TfeFwboDh8yfAAVaVtcdAYBYCjhg2mJQ", { table: "6F8yCLbmHnU6ZxAx1GVHs2TgDbEag2naeTookJUJTE5n", token: WSOL }], // Allez SOL
 ]);

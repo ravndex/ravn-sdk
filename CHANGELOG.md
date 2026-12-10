@@ -19,6 +19,8 @@ account other than the user's own for the token being swapped", so RAVN's API of
 - What the swap sells counts toward the swap's amount, and must come from the user's own account for the input token.
 - With `guard.solanaRpcUrl`, the simulation lets that deposit spend what the swap just paid, up to the deposit's own
   amount, and nothing the user held before.
+- Kamino's Allez SOL vault joins the four the check accepts. Its token is wrapped SOL: native SOL goes straight in and
+  comes straight out. No swap pays into a SOL vault.
 
 ## @ravnexchange/sdk 0.4.47
 

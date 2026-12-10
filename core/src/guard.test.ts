@@ -1570,6 +1570,26 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     }
   });
 
+  it("reads Allez SOL, whose token is wrapped SOL: native SOL in and out, each held to the swap and to the vault", () => {
+    const deposits = ["-2 sol->kv-alsol kamino (deposit)", "-2 sol->kv-alsol kamino (deposit, with a fee)"];
+    const withdraws = ["-2 kv-alsol->sol kamino (withdraw from the vault's cash)", "-2 kv-alsol->sol kamino (withdraw from the vault's cash, with a fee)"];
+    for (const name of [...deposits, ...withdraws]) {
+      const unlisted = edited(name, (_, __, ___, m) => (m.addressTableLookups[0].accountKey = new PublicKey(OTHER)));
+      refuses(unlisted.execution, unlisted.intent, /Kamino vault call is into a vault RAVN doesn't list/);
+    }
+    for (const name of deposits) {
+      // The deposit's SOL counts with the fee and the accounts' rent; past the 0.02 SOL of rent allowed beside it, refused.
+      const over = edited(name, (ixs, at) => withAmount(ixs[at], BigInt(fixture(name).intent.inputAmount) + 20_000_001n));
+      refuses(over.execution, over.intent, /more SOL than the swap and its account rent/);
+      const other = edited(name, (ixs, at) => (ixs[at].accountKeyIndexes[6] = ixs[at].accountKeyIndexes[7]));
+      refuses(other.execution, other.intent, /Kamino vault call takes from an account other than the user's own/);
+    }
+    for (const name of withdraws) {
+      const over = edited(name, (ixs, at) => withAmount(ixs[at], stated(ixs[at]) + 1n));
+      refuses(over.execution, over.intent, /more of the token than the swap's amount/);
+    }
+  });
+
   it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
     const split = (extra: bigint) =>
       edited("-2 kv-alusdc->usdc kamino (withdraw from its lending markets)", (ixs, at) => {
@@ -1625,14 +1645,20 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
     change(d);
     ix.data = d;
   };
-  // A call to another venue RAVN routes through (OKX's), its program added to the message's named keys.
-  const venueCall = (ixs: MessageCompiledInstruction[], m: MessageV0): MessageCompiledInstruction => {
+  // `key` added to the message's named keys (read-only), every lookup-table account's place moved one on: its index.
+  const name = (ixs: MessageCompiledInstruction[], m: MessageV0, key: string) => {
     const named = m.staticAccountKeys.length;
-    m.staticAccountKeys.push(new PublicKey("61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH"));
+    m.staticAccountKeys.push(new PublicKey(key));
     m.header.numReadonlyUnsignedAccounts += 1;
     for (const ix of ixs) ix.accountKeyIndexes = ix.accountKeyIndexes.map((i) => (i < named ? i : i + 1));
-    return { programIdIndex: named, accountKeyIndexes: [], data: new Uint8Array() };
+    return named;
   };
+  // A call to another venue RAVN routes through (OKX's).
+  const venueCall = (ixs: MessageCompiledInstruction[], m: MessageV0): MessageCompiledInstruction => ({
+    programIdIndex: name(ixs, m, "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH"),
+    accountKeyIndexes: [],
+    data: new Uint8Array(),
+  });
   const floor = (d: Buffer, args = 8) => (d.readBigUInt64LE(args + 8) * BigInt(10_000 - d.readUInt16LE(args + 16))) / 10_000n;
 
   it("reads RAVN's builds: each deposit is its swap's floor, and the swap sells the rest of the input after the fee", () => {
@@ -1687,6 +1713,18 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
       const unlisted = edited(name, (_, __, ___, m) => (m.addressTableLookups[0].accountKey = new PublicKey(OTHER)));
       refuses(unlisted.execution, unlisted.intent, /Kamino vault call is into a vault RAVN doesn't list/);
     }
+  });
+
+  it("pays no SOL vault: RAVN swaps into none, so a swap paying the user's wrapped SOL into Allez SOL is refused", () => {
+    // JUP → RWA USDC with the vault loaded from Allez SOL's table, and the swap and the deposit both on the user's own
+    // wrapped-SOL account: every other condition holds.
+    const allezSol = KAMINO_VAULTS.get("A1so1bPD3W1TfeFwboDh8yfAAVaVtcdAYBYCjhg2mJQ")!;
+    const f = edited("-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)", (ixs, s, d, m) => {
+      m.addressTableLookups[0].accountKey = new PublicKey(allezSol.table);
+      const wsol = name(ixs, m, associatedTokenAddress(USER, allezSol.token, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")!);
+      ixs[s].accountKeyIndexes[2] = ixs[d].accountKeyIndexes[6] = wsol;
+    });
+    refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own for the token being swapped/);
   });
 
   it("reads shared_accounts_route_v2 too: the user at 1, the account it pays at 5, its amounts a byte later", () => {
