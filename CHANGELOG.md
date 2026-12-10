@@ -3,6 +3,21 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.48
+
+Kamino Earn deposits from any Solana token: Jupiter swaps the input into the vault's token, then it goes into the vault,
+in one transaction. 0.4.47 and older refuse each one with "The Solana transaction's Kamino vault call takes from an
+account other than the user's own for the token being swapped", so RAVN's API offers this only to 0.4.48 and later.
+
+### Added
+
+- The check (`checkExecution`) reads Jupiter's swap (`route_v2` or `shared_accounts_route_v2`) before a Kamino deposit
+  of another token. The swap must pay the user's own account for the vault's token, with Jupiter's fees off.
+- The deposit may take no more from that account than the swap's floor, the least Jupiter pays or fails. One swap pays
+  one deposit. What the swap sells counts toward the swap's amount, from the user's own account for the input token.
+- With `guard.solanaRpcUrl`, the simulation lets that deposit spend what the swap just paid, up to the deposit's own
+  amount, and nothing the user held before.
+
 ## @ravnexchange/sdk 0.4.47
 
 The wallet check holds Kamino's vault calls to the vaults RAVN lists. 0.4.46 accepted a call into any Kamino vault, and

@@ -3,6 +3,7 @@ import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it, vi } from "vitest";
 import { RavnClient } from "./client";
 import { checkExecution, verifyExecution } from "./guard";
+import { KAMINO_VAULTS } from "./guard-contracts";
 import type { SwapIntent } from "./guard";
 import { UnsafeExecutionError } from "./types";
 import type { ExecutionDTO } from "./types";
@@ -375,9 +376,52 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       const { staticAccountKeys: keys, compiledInstructions } = VersionedTransaction.deserialize(Buffer.from((loaded.execution as { transaction: { serialized: string } }).transaction.serialized, "base64")).message;
       const kvault = compiledInstructions.find((ix) => keys[ix.programIdIndex].toBase58() === "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd")!;
       const writable = loaded.simulation.loadedAddresses.writable;
-      expect(writable[kvault.accountKeyIndexes[1] - keys.length]).toBe("A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo");
+      expect(KAMINO_VAULTS.has(writable[kvault.accountKeyIndexes[1] - keys.length])).toBe(true);
       writable[kvault.accountKeyIndexes[1] - keys.length] = ATTACKER;
       await refuses(loaded, /simulated, makes a Kamino vault call into a vault RAVN doesn't list/);
+    }
+  });
+
+  it("lets a Kamino deposit spend what Jupiter's swap just before paid the user's account for the vault's token, never more", async () => {
+    for (const name of FIXTURES.map((f) => f.name).filter((n) => n.includes("jupiter's swap, then the deposit"))) {
+      const { staticAccountKeys: keys, compiledInstructions: ixs } = VersionedTransaction.deserialize(Buffer.from((fixture(name).execution as { transaction: { serialized: string } }).transaction.serialized, "base64")).message;
+      const at = (program: string) => ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === program);
+      const swap = at("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+      const deposit = at("KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd");
+      const usdc = fixture(name).userTokenAccounts[USDC];
+      type Moved = { info: { source?: string; destination?: string; amount?: string; tokenAmount?: { amount: string } } };
+      const moves = (f: ReturnType<typeof fixture>, at: number, side: "source" | "destination") =>
+        f.simulation.innerInstructions.find((g) => g.index === at)!.instructions.map((i) => (i.parsed as Moved)?.info).filter((i) => i?.[side] === usdc);
+      const sum = (list: Moved["info"][]) => list.reduce((n, i) => n + BigInt(i.amount ?? i.tokenAmount!.amount), 0n);
+
+      // The swap paying one unit less than the deposit takes (the vault may take a unit under its stated amount, rounding
+      // its shares): the user's own USDC would make up the rest.
+      const short = fixture(name);
+      const into = moves(short, swap, "destination");
+      const info = into.at(-1)!;
+      const less = (BigInt(info.amount ?? info.tokenAmount!.amount) - (sum(into) - sum(moves(short, deposit, "source")) + 1n)).toString();
+      if (info.amount !== undefined) info.amount = less;
+      else info.tokenAmount!.amount = less;
+      await refuses(short, /simulated, moves a token other than the one being swapped/);
+
+      // What the swap paid is the deposit's alone, up to its own amount: one unit more out of the user's USDC in the deposit,
+      // or any before it, is refused.
+      const stated = Buffer.from(ixs[deposit].data).readBigUInt64LE(8);
+      const more = fixture(name);
+      innerAt(more, deposit, tokenTransfer(usdc, ATTACKER, stated - sum(moves(more, deposit, "source")) + 1n));
+      await refuses(more, /simulated, moves a token other than the one being swapped/);
+      const before = fixture(name);
+      innerAt(before, deposit - 1, tokenTransfer(usdc, ATTACKER, 1n));
+      await refuses(before, /simulated, moves a token other than the one being swapped/);
+      // A deposit stating 10 units less than the simulation shows it taking: the rest isn't the swap's to give.
+      const understated = fixture(name);
+      const t = (understated.execution as { transaction: { serialized: string } }).transaction;
+      const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+      const data = Buffer.from(tx.message.compiledInstructions[deposit].data);
+      data.writeBigUInt64LE(stated - 10n, 8);
+      tx.message.compiledInstructions[deposit].data = data;
+      t.serialized = Buffer.from(tx.serialize()).toString("base64");
+      await refuses(understated, /simulated, moves a token other than the one being swapped/);
     }
   });
 

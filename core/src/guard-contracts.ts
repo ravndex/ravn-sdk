@@ -442,13 +442,14 @@ export const SOLANA_PROGRAMS: ReadonlySet<string> = new Set([
 
 /**
  * The Kamino Earn vaults RAVN lists (its Earn catalog), each with its own lookup table (the vault's
- * vault_lookup_table), whose entry 1 is the vault: Kamino's builds load it from there. Kamino's vaults are
- * permissionless, so a kVault call into any other is refused. A vault RAVN adds to its catalog needs an SDK
- * release first.
+ * vault_lookup_table), whose entry 1 is the vault: Kamino's builds load it from there; and the token it holds.
+ * Kamino's vaults are permissionless, so a kVault call into any other is refused. A vault RAVN adds to its catalog
+ * needs an SDK release first.
  */
-export const KAMINO_VAULTS: ReadonlyMap<string, string> = new Map([
-  ["DWSXb18xZApz29vnQpgR2m6MynCT7PznaXt7Ut7M7KaP", "GzavHphVhGp9PERAfT3NcQwFesevQD386puHtVtsbq6m"], // RWA USDC
-  ["HJFEPRRRLBfJBfSJaC69r3nMYskViL9Yy1QLLAqjvnW", "BgHMQJfd6St3ep9DnE3Us3ZvAYnSGJc9tAk6Gqdptgn4"], // Plume x Re7 USDC
-  ["HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E", "9p2oT9J6BojHigd3V5qXzrwsQf4dtgMgLxtrzLVR3rwu"], // Steakhouse USDC
-  ["A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo", "3osWgkMSKLEfaKweW8EhuMyS6jqnNc7mzcxWFJrDXH29"], // Allez USDC
+const USDC_SOLANA = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const KAMINO_VAULTS: ReadonlyMap<string, { table: string; token: string }> = new Map([
+  ["DWSXb18xZApz29vnQpgR2m6MynCT7PznaXt7Ut7M7KaP", { table: "GzavHphVhGp9PERAfT3NcQwFesevQD386puHtVtsbq6m", token: USDC_SOLANA }], // RWA USDC
+  ["HJFEPRRRLBfJBfSJaC69r3nMYskViL9Yy1QLLAqjvnW", { table: "BgHMQJfd6St3ep9DnE3Us3ZvAYnSGJc9tAk6Gqdptgn4", token: USDC_SOLANA }], // Plume x Re7 USDC
+  ["HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E", { table: "9p2oT9J6BojHigd3V5qXzrwsQf4dtgMgLxtrzLVR3rwu", token: USDC_SOLANA }], // Steakhouse USDC
+  ["A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo", { table: "3osWgkMSKLEfaKweW8EhuMyS6jqnNc7mzcxWFJrDXH29", token: USDC_SOLANA }], // Allez USDC
 ]);
