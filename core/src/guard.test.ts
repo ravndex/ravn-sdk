@@ -1460,7 +1460,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     const close = Buffer.from([0, 0, 1, 9]);
     const at = bytes.indexOf(close);
     expect(at > 0 && bytes.indexOf(close, at + 1) === -1).toBe(true);
-    bytes[at] = 1; // destination: key 1, not the user
+    bytes[at] = 2; // destination: key 2, the vault's own USDC account
     tx.serialized = bytes.toString("base64");
     refuses(f.execution, f.intent, /closes the user's account to someone else/);
   });
