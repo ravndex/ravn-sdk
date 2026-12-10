@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { encodeFunctionData, parseAbi } from "viem";
-import { Transaction } from "@solana/web3.js";
+import { Transaction, VersionedTransaction } from "@solana/web3.js";
+import type { MessageCompiledInstruction } from "@solana/web3.js";
 import { RavnClient } from "./client";
 import { checkExecution } from "./guard";
 import { KNOWN_CONTRACTS, separateSpender } from "./guard-contracts";
@@ -1450,6 +1451,77 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   it("holds a withdraw's fee to the shares being sold", () => {
     const f = fixture(KAMINO[1]);
     refuses(f.execution, { ...f.intent, inputToken: USDC }, /token other than the one being swapped/);
+  });
+
+  // A fixture with its Kamino call (`at`) edited, written back by web3.js.
+  const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+  const edited = (name: string, edit: (ixs: MessageCompiledInstruction[], at: number, staticKeys: number) => void) => {
+    const f = fixture(name);
+    const t = (f.execution as { transaction: { serialized: string } }).transaction;
+    const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+    const { compiledInstructions: ixs, staticAccountKeys: keys } = tx.message;
+    edit(ixs, ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === KVAULT), keys.length);
+    t.serialized = Buffer.from(tx.serialize()).toString("base64");
+    return f;
+  };
+  const stated = (ix: MessageCompiledInstruction) => Buffer.from(ix.data).readBigUInt64LE(8);
+  const withAmount = (ix: MessageCompiledInstruction, n: bigint) => {
+    const data = Buffer.from(ix.data);
+    data.writeBigUInt64LE(n, 8);
+    ix.data = data;
+  };
+
+  it("reads Kamino's call: the amount it states counts toward the swap's, and one unit more is refused", () => {
+    for (const name of KAMINO) {
+      expect(edited(name, () => {}).execution).toEqual(fixture(name).execution);
+      const f = edited(name, (ixs, at) => withAmount(ixs[at], stated(ixs[at]) + 1n));
+      refuses(f.execution, f.intent, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("refuses a Kamino call RAVN's swaps never make, or one for someone other than the user", () => {
+    for (const name of KAMINO) {
+      const call = edited(name, (ixs, at) => {
+        ixs[at].data = Buffer.concat([Buffer.alloc(8), Buffer.from(ixs[at].data).subarray(8)]);
+      });
+      refuses(call.execution, call.intent, /Kamino vault call RAVN's swaps never make/);
+      const someone = edited(name, (ixs, at) => {
+        ixs[at].accountKeyIndexes[0] = ixs[at].accountKeyIndexes[2];
+      });
+      refuses(someone.execution, someone.intent, /Kamino vault call for someone other than the user/);
+    }
+  });
+
+  it("refuses a Kamino call taking from any account but the user's own for the token being swapped", () => {
+    for (const name of KAMINO) {
+      // A deposit takes from account 6 (the user's USDC), a withdraw burns from 7 (the user's shares).
+      const from = name.includes("deposit") ? 6 : 7;
+      const swaps = [
+        (ix: MessageCompiledInstruction) => ix.accountKeyIndexes[2], // the vault's
+        (ix: MessageCompiledInstruction) => ix.accountKeyIndexes[from === 6 ? 7 : 5], // the user's, for the other token
+        (_: MessageCompiledInstruction, staticKeys: number) => staticKeys, // one from a lookup table: unnamed without an RPC
+      ];
+      for (const swap of swaps) {
+        const f = edited(name, (ixs, at, staticKeys) => {
+          ixs[at].accountKeyIndexes[from] = swap(ixs[at], staticKeys);
+        });
+        refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own/);
+      }
+    }
+  });
+
+  it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
+    const split = (extra: bigint) =>
+      edited(KAMINO[2], (ixs, at) => {
+        const second = { ...ixs[at], accountKeyIndexes: [...ixs[at].accountKeyIndexes] };
+        withAmount(second, stated(ixs[at]) - 1_000_000n + extra);
+        withAmount(ixs[at], 1_000_000n);
+        ixs.splice(at + 1, 0, second);
+      });
+    const f = split(0n);
+    expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+    const over = split(1n);
+    refuses(over.execution, over.intent, /more of the token than the swap's amount/);
   });
 
   it("refuses a withdraw of every share that closes the emptied share account to someone else", () => {

@@ -335,9 +335,10 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     }
   });
 
-  it("catches what reading the transaction can't: a Kamino deposit or withdraw taking more than the swap", async () => {
-    // The vault program moves the user's USDC in (deposit) or burns the user's shares (withdraw): read alone, each
-    // passes for one unit less than what it takes.
+  it("reads a Kamino deposit or withdraw for what its simulation shows it takes, and refuses it one unit over the swap", async () => {
+    // The vault program moves the user's USDC in (deposit) or burns the user's shares (withdraw). The check reads the
+    // amount each call states: with RAVN's fee, exactly what the simulation shows leaving the user, so reading alone
+    // already refuses one unit more.
     for (const name of [
       "usdc->kv-alusdc kamino (deposit)",
       "kv-alusdc->usdc kamino (withdraw from the vault's cash)",
@@ -346,8 +347,10 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     ]) {
       const f = fixture(name);
       const held = (list: TokenBalance[]) => list.filter((b) => b.owner === f.intent.userAddress && b.mint === f.intent.inputToken).reduce((n, b) => n + BigInt(b.uiTokenAmount.amount), 0n);
-      f.intent.inputAmount = (held(f.simulation.preTokenBalances) - held(f.simulation.postTokenBalances) - 1n).toString();
-      expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+      const debit = held(f.simulation.preTokenBalances) - held(f.simulation.postTokenBalances);
+      expect(() => checkExecution(f.execution, { ...f.intent, inputAmount: debit.toString() })).not.toThrow();
+      f.intent.inputAmount = (debit - 1n).toString();
+      expect(() => checkExecution(f.execution, f.intent)).toThrow(/more of the token than the swap's amount/);
       await refuses(f, /more of the token than the swap's amount/);
     }
   });

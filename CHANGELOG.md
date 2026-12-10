@@ -11,10 +11,13 @@ doesn't route through", so RAVN's API leaves Kamino out of their quotes.
 
 ### Added
 
-- Kamino's Earn vault program (`Kvau…FLjd`) among the Solana programs RAVN routes through. Like Jupiter's and Sunrise's,
-  its instructions aren't read: a deposit moves the user's token into the vault, and a withdraw burns the user's shares,
-  inside the program, so only the simulation (`guard.solanaRpcUrl`) sees those amounts. The rest of the transaction is
-  checked as before: RAVN's fee is paid in the input token (the shares, on a withdraw), and no other program is called.
+- Kamino's Earn vault calls (program `Kvau…FLjd`) in the check (`checkExecution`), read rather than allowed by name: a
+  `deposit`, `withdraw` or `withdraw_from_available` for the user, taking from the user's own account for the input token
+  (USDC into a vault; the vault's shares out of it), its stated amount counted with RAVN's fee toward the swap's. Any
+  other Kamino vault call is refused, and so is one for another wallet, from another account or for more.
+- This doesn't make your Solana RPC unneeded: the check can't tell which venue a quote was for, so a tampered answer to
+  a Kamino quote could call a venue whose instructions aren't read (Jupiter's, Sunrise's, …). `guard.solanaRpcUrl` still
+  covers those.
 
 ## @ravnexchange/sdk 0.4.45
 

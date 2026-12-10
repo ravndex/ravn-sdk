@@ -408,10 +408,9 @@ export const KNOWN_CONTRACTS: Record<number, readonly string[]> = build();
 /**
  * Solana programs RAVN's venues call: Jupiter (its aggregator and RFQ order engine), OKX, 0x, Relay,
  * Mayan (from its SDK, with the Titan and DFlow routers it swaps through), Wormhole/CCTP under
- * Mayan, Garden, Sunrise's rfq program (a stock buy opens an order the user's USDC goes into; Sunrise's
- * solver fills it, in the same transaction or a later one), and Kamino's Earn vault program (a deposit moves
- * the user's token into a vault and mints its shares to the user; a withdraw burns the user's shares and pays
- * the token back). System, token, associated-account, compute-budget and memo programs are read, not listed.
+ * Mayan, Garden, and Sunrise's rfq program (a stock buy opens an order the user's USDC goes into; Sunrise's
+ * solver fills it, in the same transaction or a later one). System, token, associated-account, compute-budget,
+ * memo and Kamino's Earn vault programs are read (guard-solana), not listed.
  */
 export const SOLANA_PROGRAMS: ReadonlySet<string> = new Set([
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
@@ -439,6 +438,4 @@ export const SOLANA_PROGRAMS: ReadonlySet<string> = new Set([
   "2bag6xpshpvPe7SJ9nSDLHpxqhEAoHPGpEkjNSv7gxoF",
   // Sunrise's rfq program (sunrise.xyz): Backpack's tokenized stocks bought with USDC.
   "HqJ8ToyS6dqZiaMX51CTm1H6tzi6aVJ7DE4ERnGXzQHG",
-  // Kamino's Earn vault program (kVault, kamino.com): a vault's token into its shares, or the shares back.
-  "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd",
 ]);
