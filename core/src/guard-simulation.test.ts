@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { describe, expect, it, vi } from "vitest";
 import { RavnClient } from "./client";
 import { checkExecution, verifyExecution } from "./guard";
@@ -354,6 +355,29 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       f.intent.inputAmount = (debit - 1n).toString();
       expect(() => checkExecution(f.execution, f.intent)).toThrow(/more of the token than the swap's amount/);
       await refuses(f, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("holds a Kamino vault call to a vault RAVN lists, in the transaction and as the RPC loads it", async () => {
+    for (const name of FIXTURES.map((f) => f.name).filter((n) => n.includes("kamino"))) {
+      // The same transaction with the vault loaded from another lookup table: refused before the RPC is asked.
+      const swapped = fixture(name);
+      const t = (swapped.execution as { transaction: { serialized: string } }).transaction;
+      const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+      tx.message.addressTableLookups[0].accountKey = new PublicKey(USER);
+      t.serialized = Buffer.from(tx.serialize()).toString("base64");
+      const fetchImpl = simulated(swapped.simulation);
+      await expect(verify(swapped, fetchImpl)).rejects.toThrow(/Kamino vault call is into a vault RAVN doesn't list/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      // The transaction unchanged, but the RPC loads another vault there: refused by the simulation.
+      const loaded = fixture(name);
+      const { staticAccountKeys: keys, compiledInstructions } = VersionedTransaction.deserialize(Buffer.from((loaded.execution as { transaction: { serialized: string } }).transaction.serialized, "base64")).message;
+      const kvault = compiledInstructions.find((ix) => keys[ix.programIdIndex].toBase58() === "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd")!;
+      const writable = loaded.simulation.loadedAddresses.writable;
+      expect(writable[kvault.accountKeyIndexes[1] - keys.length]).toBe("A1USdzqDHmw5oz97AkqAGLxEQZfFjASZFuy4T6Qdvnpo");
+      writable[kvault.accountKeyIndexes[1] - keys.length] = ATTACKER;
+      await refuses(loaded, /simulated, makes a Kamino vault call into a vault RAVN doesn't list/);
     }
   });
 

@@ -1,5 +1,5 @@
 import { UnsafeExecutionError } from "./types";
-import { RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contracts";
+import { KAMINO_VAULTS, RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contracts";
 
 /**
  * Checks a Solana transaction RAVN returned (a swap, or a deposit with RAVN's fee inside it): every
@@ -11,7 +11,8 @@ import { RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contracts";
  * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX, Sunrise) moves. The
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
- * Kamino's vault calls are read: each takes at most its stated amount, from the user's own account for the input token.
+ * Kamino's vault calls are read: each into a vault RAVN lists, taking at most its stated amount, from the user's own
+ * account for the input token.
  */
 export function checkSolanaTransaction(
   serialized: string,
@@ -146,6 +147,11 @@ export function checkSolanaTransaction(
       if (from === undefined || ![TOKEN_PROGRAM, TOKEN_2022_PROGRAM].some((p) => from === associatedTokenAddress(user, ctx.inputToken, p))) {
         fail("The Solana transaction's Kamino vault call takes from an account other than the user's own for the token being swapped", { from });
       }
+      // The vault at 1: one RAVN lists, named, or loaded from entry 1 of that vault's own lookup table (Kamino's builds
+      // load it from there). A table's entries never change: it only grows, and a closed one can't be made again.
+      const slot = msg.loaded[(ix.indexes[1] ?? -1) - msg.keys.length];
+      const vault = acct(1) ?? (slot?.index === 1 ? [...KAMINO_VAULTS].find(([, table]) => table === slot.table)?.[0] : undefined);
+      if (vault === undefined || !KAMINO_VAULTS.has(vault)) fail("The Solana transaction's Kamino vault call is into a vault RAVN doesn't list", { vault: acct(1), lookup: slot });
       tokenOut += u64(data, 8);
       continue;
     }
@@ -281,6 +287,8 @@ export async function checkSolanaSimulation(
     received = new Map();
     // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const at = (i: number) => keys[ix.indexes[i]];
+    // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
+    if (ix.program === KAMINO_VAULT_PROGRAM && !KAMINO_VAULTS.has(at(1))) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
     const kind = ix.program === SYSTEM_PROGRAM ? u32(ix.data, 0) : ix.data[0];
     if (ix.program === SYSTEM_PROGRAM && (kind === 0 || kind === 2)) transfer(at(0), at(1), "SOL", u64(ix.data, 4));
     else if (ix.program === SYSTEM_PROGRAM && kind === 3) transfer(at(0), at(1), "SOL", u64(ix.data, 4 + 32 + 8 + Number(u64(ix.data, 4 + 32))));
@@ -474,7 +482,7 @@ const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const MEMO_V1_PROGRAM = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
 /**
  * Kamino's Earn vault program (kVault) and, by Anchor id, its calls RAVN's swaps make: deposit, deposit_with_min_shares_out
- * (the same accounts, the minimum after the amount); withdraw, withdraw_from_available.
+ * (the same accounts, the minimum after the amount); withdraw, withdraw_from_available. Its vaults: KAMINO_VAULTS.
  */
 const KAMINO_VAULT_PROGRAM = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
 const KAMINO_DEPOSITS = ["f223c68952e1f2b6", "4a7f805004ddc15b"];
@@ -517,6 +525,8 @@ interface Message {
   signers: string[];
   /** `indexes`: each account's index among all the transaction's accounts, lookup-table ones included. */
   instructions: { program: string; accounts: (string | undefined)[]; indexes: number[]; data: Uint8Array }[];
+  /** The accounts after `keys`, loaded from lookup tables (v0 only): each table's entry, in the order they're loaded. */
+  loaded: { table: string; index: number }[];
   /** Version 1's compute budget, set in the message itself: the priority fee is a total in lamports. */
   priorityFee?: bigint;
   computeUnitLimit?: bigint;
@@ -582,10 +592,13 @@ function parseMessage(b64: string): Message {
     const data = take(compactU16());
     return { programIndex, accounts, data };
   });
-  return message(keys, numSigners, raw);
+  // v0's lookups: every table's writable entries load first, then every table's read-only ones.
+  const lookups = versioned ? Array.from({ length: compactU16() }, () => ({ table: base58(take(32)), writable: Array.from(take(compactU16())), readonly: Array.from(take(compactU16())) })) : [];
+  const loaded = (["writable", "readonly"] as const).flatMap((kind) => lookups.flatMap((l) => l[kind].map((index) => ({ table: l.table, index }))));
+  return { ...message(keys, numSigners, raw), loaded };
 }
 
-function message(keys: string[], numSigners: number, raw: { programIndex: number; accounts: number[]; data: Uint8Array }[]): Message {
+function message(keys: string[], numSigners: number, raw: { programIndex: number; accounts: number[]; data: Uint8Array }[]): Omit<Message, "loaded"> {
   const instructions = raw.map(({ programIndex, accounts, data }) => {
     const program = keys[programIndex];
     if (program === undefined) fail("A Solana instruction calls a program from a lookup table");
@@ -617,7 +630,7 @@ function parseV1(take: (n: number) => Uint8Array, left: () => number): Message {
   if (numSigners > numKeys || raw.some((r) => r.programIndex >= numKeys || r.accounts.some((a) => a >= numKeys))) {
     fail("The Solana transaction names an account it doesn't list");
   }
-  return { ...message(keys, numSigners, raw), priorityFee, computeUnitLimit };
+  return { ...message(keys, numSigners, raw), loaded: [], priorityFee, computeUnitLimit };
 }
 
 function base64ToBytes(b64: string): Uint8Array {

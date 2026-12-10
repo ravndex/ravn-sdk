@@ -3,6 +3,19 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.47
+
+The wallet check holds Kamino's vault calls to the vaults RAVN lists. 0.4.46 accepted a call into any Kamino vault, and
+Kamino's vaults are permissionless: a tampered answer could have sent your user's deposit into a vault someone else made.
+
+### Changed
+
+- A Kamino vault call (`checkExecution`) must go into one of the four vaults in RAVN's Earn catalog: RWA USDC, Plume x
+  Re7 USDC, Steakhouse USDC or Allez USDC. RAVN's transactions load the vault from its own lookup table, so the check
+  holds that table and that entry to the vault, and needs no RPC to do it. With `guard.solanaRpcUrl`, the simulation also
+  checks the vault the RPC loads.
+- Any other vault is refused, so a vault RAVN adds to its Earn catalog later needs an SDK release first.
+
 ## @ravnexchange/sdk 0.4.46
 
 Kamino Earn (kamino.com) vaults on Solana: a vault's token straight into its shares, or the shares straight back, in one
