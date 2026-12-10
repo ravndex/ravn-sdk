@@ -141,7 +141,7 @@ export function checkSolanaTransaction(
       // shares burned from the user's account at 7. The program uses the user's signature for nothing else, and pays
       // shares or tokens only into accounts the user owns.
       const id = Array.from(data.subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
-      const from = id === KAMINO_DEPOSIT ? acct(6) : KAMINO_WITHDRAWS.includes(id) ? acct(7) : fail("The Solana transaction makes a Kamino vault call RAVN's swaps never make", { id });
+      const from = KAMINO_DEPOSITS.includes(id) ? acct(6) : KAMINO_WITHDRAWS.includes(id) ? acct(7) : fail("The Solana transaction makes a Kamino vault call RAVN's swaps never make", { id });
       if (acct(0) !== user) fail("The Solana transaction makes a Kamino vault call for someone other than the user");
       if (from === undefined || ![TOKEN_PROGRAM, TOKEN_2022_PROGRAM].some((p) => from === associatedTokenAddress(user, ctx.inputToken, p))) {
         fail("The Solana transaction's Kamino vault call takes from an account other than the user's own for the token being swapped", { from });
@@ -472,9 +472,12 @@ const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const MEMO_V1_PROGRAM = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
-/** Kamino's Earn vault program (kVault) and, by Anchor id, its calls RAVN's swaps make: deposit; withdraw, withdraw_from_available. */
+/**
+ * Kamino's Earn vault program (kVault) and, by Anchor id, its calls RAVN's swaps make: deposit, deposit_with_min_shares_out
+ * (the same accounts, the minimum after the amount); withdraw, withdraw_from_available.
+ */
 const KAMINO_VAULT_PROGRAM = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
-const KAMINO_DEPOSIT = "f223c68952e1f2b6";
+const KAMINO_DEPOSITS = ["f223c68952e1f2b6", "4a7f805004ddc15b"];
 const KAMINO_WITHDRAWS = ["b712469c946da122", "1383709baadc2239"];
 /** Rent of a token account (165 bytes), what opening one costs its payer. */
 const ATA_RENT_LAMPORTS = 2_039_280n;

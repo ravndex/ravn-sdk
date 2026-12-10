@@ -12,7 +12,8 @@ doesn't route through", so RAVN's API leaves Kamino out of their quotes.
 ### Added
 
 - Kamino's Earn vault calls (program `Kvau…FLjd`) in the check (`checkExecution`), read rather than allowed by name: a
-  `deposit`, `withdraw` or `withdraw_from_available` for the user, taking from the user's own account for the input token
+  `deposit` or `deposit_with_min_shares_out` (which RAVN sends: the vault itself refuses fewer shares than the quote's
+  minimum), `withdraw` or `withdraw_from_available` for the user, taking from the user's own account for the input token
   (USDC into a vault; the vault's shares out of it), its stated amount counted with RAVN's fee toward the swap's. Any
   other Kamino vault call is refused, and so is one for another wallet, from another account or for more.
 - This doesn't make your Solana RPC unneeded: the check can't tell which venue a quote was for, so a tampered answer to

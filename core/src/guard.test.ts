@@ -32,11 +32,12 @@ import type { ExecutionDTO } from "./types";
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
 // Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
 // /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
-// Kamino's five (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
-// /v1/execute's shape: with RAVN's 25 bp fee inside, a 100 USDC deposit and two withdraws by a public holder of its shares,
-// 50 (from the vault's idle cash) and 5,000 (through its lending markets); and another holder's withdraw of every share,
-// which closes the emptied share account back to the holder: without a fee (Kamino's own close, as RAVN's app builds
-// it) and with RAVN's fee (RAVN's close, after the withdraw).
+// Kamino's six (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
+// /v1/execute's shape. With RAVN's 25 bp fee inside: a 100 USDC deposit, as `deposit` and as `deposit_with_min_shares_out`
+// (which RAVN now sends: the same accounts, the least shares it accepts after the amount), and two withdraws by a public
+// holder of its shares, 50 (from the vault's idle cash) and 5,000 (through its lending markets). And another holder's
+// withdraw of every share, which closes the emptied share account back to the holder: without a fee (Kamino's own
+// close, as RAVN's app builds it) and with RAVN's fee (RAVN's close, after the withdraw).
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1433,6 +1434,7 @@ describe("checkExecution: Sunrise's stock buys (version-1 Solana transactions)",
 describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   const KAMINO = [
     "-2 usdc->kv-alusdc kamino (deposit)",
+    "-2 usdc->kv-alusdc kamino (deposit with its minimum shares)",
     "-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)",
     "-2 kv-alusdc->usdc kamino (withdraw from its lending markets)",
     "-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
@@ -1454,7 +1456,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   });
 
   it("holds a withdraw's fee to the shares being sold", () => {
-    const f = fixture(KAMINO[1]);
+    const f = fixture("-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)");
     refuses(f.execution, { ...f.intent, inputToken: USDC }, /token other than the one being swapped/);
   });
 
@@ -1517,7 +1519,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
 
   it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
     const split = (extra: bigint) =>
-      edited(KAMINO[2], (ixs, at) => {
+      edited("-2 kv-alusdc->usdc kamino (withdraw from its lending markets)", (ixs, at) => {
         const second = { ...ixs[at], accountKeyIndexes: [...ixs[at].accountKeyIndexes] };
         withAmount(second, stated(ixs[at]) - 1_000_000n + extra);
         withAmount(ixs[at], 1_000_000n);
@@ -1530,7 +1532,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   });
 
   it("refuses a withdraw of every share that closes the emptied share account to someone else", () => {
-    const f = fixture(KAMINO[3]);
+    const f = fixture("-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)");
     const tx = (f.execution as { transaction: { serialized: string } }).transaction;
     const bytes = Buffer.from(tx.serialized, "base64");
     // The last instruction, CloseAccount: its destination and owner are the user (key 0), then its one byte of data.
