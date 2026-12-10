@@ -461,6 +461,27 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     }
   });
 
+  it("carries only the vault's token: a swap paying the deposit's account in another token gives it nothing", async () => {
+    // JUP → RWA USDC, simulated alone: the swap and the deposit both pointed at the user's JUP account, the swap paying 1 JUP
+    // in and the deposit's call sending 1 JUP out. That JUP is the input's, already spent on the swap.
+    const f = fixture("jup->kv-usdc kamino (jupiter's swap, then the deposit)");
+    const t = (f.execution as { transaction: { serialized: string } }).transaction;
+    const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+    const { staticAccountKeys: keys, compiledInstructions: ixs } = tx.message;
+    const at = (program: string) => ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === program);
+    const swap = at("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+    const deposit = at("KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd");
+    ixs[swap].accountKeyIndexes[2] = ixs[deposit].accountKeyIndexes[6] = ixs[swap].accountKeyIndexes[1];
+    const jup = f.userTokenAccounts[f.intent.inputToken];
+    // The deposit's own USDC payment out of the answer: only the JUP is judged.
+    const group = f.simulation.innerInstructions.find((g) => g.index === deposit)!;
+    group.instructions = group.instructions.filter((i) => (i.parsed as { info?: { source?: string } })?.info?.source !== f.userTokenAccounts[USDC]);
+    innerAt(f, swap, tokenTransfer(ATTACKER, jup, 1n));
+    innerAt(f, deposit, tokenTransfer(jup, ATTACKER, 1n));
+    const serialized = Buffer.from(tx.serialize()).toString("base64");
+    await expect(checkSolanaSimulation(serialized, f.intent, { url: RPC, fetch: simulated(f.simulation) })).rejects.toThrow(/simulated, moves more of the token than the swap's amount/);
+  });
+
   it("still runs the structural check first: a transaction it refuses never reaches the RPC", async () => {
     const f = fixture("sol->usdc jupiter");
     const fetchImpl = simulated(f.simulation);

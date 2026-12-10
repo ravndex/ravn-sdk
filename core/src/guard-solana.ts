@@ -310,7 +310,7 @@ export async function checkSolanaSimulation(
       // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
       const vault = KAMINO_VAULTS.get(at(1));
       if (!vault) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
-      if (paying && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
+      if (paying?.what === vault.token && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
         const amount = u64(ix.data, 8);
         received.set(paying.what, paying.left < amount ? paying.left : amount);
         paying = undefined;
