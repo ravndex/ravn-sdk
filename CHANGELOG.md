@@ -3,6 +3,23 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.46
+
+Kamino Earn (kamino.com) vaults on Solana: a vault's token straight into its shares, or the shares straight back, in one
+transaction with RAVN's fee inside. 0.3.0 to 0.4.45 refuse every one with "The Solana transaction calls a program RAVN
+doesn't route through", so RAVN's API leaves Kamino out of their quotes.
+
+### Added
+
+- Kamino's Earn vault calls (program `Kvau…FLjd`) in the check (`checkExecution`), read rather than allowed by name: a
+  `deposit` or `deposit_with_min_shares_out` (which RAVN sends: the vault itself refuses fewer shares than the quote's
+  minimum), `withdraw` or `withdraw_from_available` for the user, taking from the user's own account for the input token
+  (USDC into a vault; the vault's shares out of it), its stated amount counted with RAVN's fee toward the swap's. Any
+  other Kamino vault call is refused, and so is one for another wallet, from another account or for more.
+- This doesn't make your Solana RPC unneeded: the check can't tell which venue a quote was for, so a tampered answer to
+  a Kamino quote could call a venue whose instructions aren't read (Jupiter's, Sunrise's, …). `guard.solanaRpcUrl` still
+  covers those.
+
 ## @ravnexchange/sdk 0.4.45
 
 Types for RAVN's API of 2026-12-09: the final calls of a `call` route, and its revert error.

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { encodeFunctionData, parseAbi } from "viem";
-import { Transaction } from "@solana/web3.js";
+import { Transaction, VersionedTransaction } from "@solana/web3.js";
+import type { MessageCompiledInstruction } from "@solana/web3.js";
 import { RavnClient } from "./client";
 import { checkExecution } from "./guard";
 import { KNOWN_CONTRACTS, separateSpender } from "./guard-contracts";
@@ -31,6 +32,12 @@ import type { ExecutionDTO } from "./types";
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
 // Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
 // /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
+// Kamino's six (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
+// /v1/execute's shape. With RAVN's 25 bp fee inside: a 100 USDC deposit, as `deposit` and as `deposit_with_min_shares_out`
+// (which RAVN now sends: the same accounts, the least shares it accepts after the amount), and two withdraws by a public
+// holder of its shares, 50 (from the vault's idle cash) and 5,000 (through its lending markets). And another holder's
+// withdraw of every share, which closes the emptied share account back to the holder: without a fee (Kamino's own
+// close, as RAVN's app builds it) and with RAVN's fee (RAVN's close, after the withdraw).
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1325,6 +1332,9 @@ describe("checkExecution: Solana", () => {
     expect(() => checkExecution(deposit([solTransfer(OTHER, 497_500_000n), fee]), sol)).not.toThrow();
     refuses(deposit([solTransfer(OTHER, 497_500_000n), fee, solTransfer(USDC, 1n)]), sol, /to someone other than the deposit or RAVN's fee/);
     refuses(deposit([solTransfer(OTHER, 400_000_000n), fee]), sol, /doesn't pay the deposit exactly its amount/);
+    // Kamino's vault calls are read, not listed, but a deposit still calls nothing beside the token, system and memo programs.
+    const kamino = { program: "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd", accounts: [USER], data: [0xf2, 0x23, 0xc6, 0x89, 0x52, 0xe1, 0xf2, 0xb6, ...le(1n, 8)] };
+    refuses(deposit([solTransfer(OTHER, 497_500_000n), fee, kamino]), sol, /calls a program besides the token, system and memo programs/);
   });
 });
 
@@ -1418,6 +1428,120 @@ describe("checkExecution: Sunrise's stock buys (version-1 Solana transactions)",
     const legacy = Transaction.from(both);
     expect([legacy.instructions.length, legacy.feePayer?.toBase58()]).toEqual([2, USER]);
     refuses(solSwap(both.toString("base64")), SOL_INTENT, /longer than a version-1 transaction may be/);
+  });
+});
+
+describe("checkExecution: Kamino Earn deposits and withdraws", () => {
+  const KAMINO = [
+    "-2 usdc->kv-alusdc kamino (deposit)",
+    "-2 usdc->kv-alusdc kamino (deposit with its minimum shares)",
+    "-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)",
+    "-2 kv-alusdc->usdc kamino (withdraw from its lending markets)",
+    "-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
+    "-2 kv-alusdc->usdc kamino (withdraw of every share with RAVN's fee, its account closed)",
+  ];
+
+  it("refuses the same transaction with Kamino's vault program swapped for another", () => {
+    const kvault = Buffer.from(b58decode("KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd"));
+    for (const name of KAMINO) {
+      const f = fixture(name);
+      const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+      const bytes = Buffer.from(tx.serialized, "base64");
+      const at = bytes.indexOf(kvault);
+      expect(at > 0 && bytes.indexOf(kvault, at + 1) === -1).toBe(true);
+      Buffer.from(b58decode(OTHER)).copy(bytes, at);
+      tx.serialized = bytes.toString("base64");
+      refuses(f.execution, f.intent, /program RAVN doesn't route through/);
+    }
+  });
+
+  it("holds a withdraw's fee to the shares being sold", () => {
+    const f = fixture("-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)");
+    refuses(f.execution, { ...f.intent, inputToken: USDC }, /token other than the one being swapped/);
+  });
+
+  // A fixture with its Kamino call (`at`) edited, written back by web3.js.
+  const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+  const edited = (name: string, edit: (ixs: MessageCompiledInstruction[], at: number, staticKeys: number) => void) => {
+    const f = fixture(name);
+    const t = (f.execution as { transaction: { serialized: string } }).transaction;
+    const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+    const { compiledInstructions: ixs, staticAccountKeys: keys } = tx.message;
+    edit(ixs, ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === KVAULT), keys.length);
+    t.serialized = Buffer.from(tx.serialize()).toString("base64");
+    return f;
+  };
+  const stated = (ix: MessageCompiledInstruction) => Buffer.from(ix.data).readBigUInt64LE(8);
+  const withAmount = (ix: MessageCompiledInstruction, n: bigint) => {
+    const data = Buffer.from(ix.data);
+    data.writeBigUInt64LE(n, 8);
+    ix.data = data;
+  };
+
+  it("reads Kamino's call: the amount it states counts toward the swap's, and one unit more is refused", () => {
+    for (const name of KAMINO) {
+      expect(edited(name, () => {}).execution).toEqual(fixture(name).execution);
+      const f = edited(name, (ixs, at) => withAmount(ixs[at], stated(ixs[at]) + 1n));
+      refuses(f.execution, f.intent, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("refuses a Kamino call RAVN's swaps never make, or one for someone other than the user", () => {
+    for (const name of KAMINO) {
+      const call = edited(name, (ixs, at) => {
+        ixs[at].data = Buffer.concat([Buffer.alloc(8), Buffer.from(ixs[at].data).subarray(8)]);
+      });
+      refuses(call.execution, call.intent, /Kamino vault call RAVN's swaps never make/);
+      const someone = edited(name, (ixs, at) => {
+        ixs[at].accountKeyIndexes[0] = ixs[at].accountKeyIndexes[2];
+      });
+      refuses(someone.execution, someone.intent, /Kamino vault call for someone other than the user/);
+    }
+  });
+
+  it("refuses a Kamino call taking from any account but the user's own for the token being swapped", () => {
+    for (const name of KAMINO) {
+      // A deposit takes from account 6 (the user's USDC), a withdraw burns from 7 (the user's shares).
+      const from = name.includes("deposit") ? 6 : 7;
+      const swaps = [
+        (ix: MessageCompiledInstruction) => ix.accountKeyIndexes[2], // the vault's
+        (ix: MessageCompiledInstruction) => ix.accountKeyIndexes[from === 6 ? 7 : 5], // the user's, for the other token
+        (_: MessageCompiledInstruction, staticKeys: number) => staticKeys, // one from a lookup table: unnamed without an RPC
+      ];
+      for (const swap of swaps) {
+        const f = edited(name, (ixs, at, staticKeys) => {
+          ixs[at].accountKeyIndexes[from] = swap(ixs[at], staticKeys);
+        });
+        refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own/);
+      }
+    }
+  });
+
+  it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
+    const split = (extra: bigint) =>
+      edited("-2 kv-alusdc->usdc kamino (withdraw from its lending markets)", (ixs, at) => {
+        const second = { ...ixs[at], accountKeyIndexes: [...ixs[at].accountKeyIndexes] };
+        withAmount(second, stated(ixs[at]) - 1_000_000n + extra);
+        withAmount(ixs[at], 1_000_000n);
+        ixs.splice(at + 1, 0, second);
+      });
+    const f = split(0n);
+    expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+    const over = split(1n);
+    refuses(over.execution, over.intent, /more of the token than the swap's amount/);
+  });
+
+  it("refuses a withdraw of every share that closes the emptied share account to someone else", () => {
+    const f = fixture("-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)");
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const bytes = Buffer.from(tx.serialized, "base64");
+    // The last instruction, CloseAccount: its destination and owner are the user (key 0), then its one byte of data.
+    const close = Buffer.from([0, 0, 1, 9]);
+    const at = bytes.indexOf(close);
+    expect(at > 0 && bytes.indexOf(close, at + 1) === -1).toBe(true);
+    bytes[at] = 2; // destination: key 2, the vault's own USDC account
+    tx.serialized = bytes.toString("base64");
+    refuses(f.execution, f.intent, /closes the user's account to someone else/);
   });
 });
 

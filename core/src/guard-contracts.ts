@@ -409,8 +409,8 @@ export const KNOWN_CONTRACTS: Record<number, readonly string[]> = build();
  * Solana programs RAVN's venues call: Jupiter (its aggregator and RFQ order engine), OKX, 0x, Relay,
  * Mayan (from its SDK, with the Titan and DFlow routers it swaps through), Wormhole/CCTP under
  * Mayan, Garden, and Sunrise's rfq program (a stock buy opens an order the user's USDC goes into; Sunrise's
- * solver fills it, in the same transaction or a later one). System, token, associated-account, compute-budget
- * and memo programs are read, not listed.
+ * solver fills it, in the same transaction or a later one). System, token, associated-account, compute-budget,
+ * memo and Kamino's Earn vault programs are read (guard-solana), not listed.
  */
 export const SOLANA_PROGRAMS: ReadonlySet<string> = new Set([
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
