@@ -26,9 +26,9 @@ interface Simulation {
 // Real Solana /v1/execute answers (2026-10-21) and what simulating each on a mainnet RPC (Agave 4.3)
 // returned, logs dropped: Jupiter, Jupiter's order engine, OKX, 0x, Relay, Mayan. Sunrise's two (2026-12-08):
 // its own version-1 NVDA orders ($100, the solver's fill in it; $600, the order alone), simulated the same way.
-// Kamino's four (2026-12-10): RAVN's own Allez USDC deposit (100 USDC) and withdraws (50 and 5,000 shares, by a public
-// holder of them), with RAVN's fee inside, and, without a fee, another holder's withdraw of every share (its emptied
-// share account closed back to it), simulated the same way.
+// Kamino's five (2026-12-10): RAVN's own Allez USDC deposit (100 USDC) and withdraws (50 and 5,000 shares, by a public
+// holder of them), with RAVN's fee inside, and another holder's withdraw of every share (its emptied share account
+// closed back to it), without a fee and with one, simulated the same way.
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard-solana-sim.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -344,6 +344,7 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       "kv-alusdc->usdc kamino (withdraw from the vault's cash)",
       "kv-alusdc->usdc kamino (withdraw from its lending markets)",
       "kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
+      "kv-alusdc->usdc kamino (withdraw of every share with RAVN's fee, its account closed)",
     ]) {
       const f = fixture(name);
       const held = (list: TokenBalance[]) => list.filter((b) => b.owner === f.intent.userAddress && b.mint === f.intent.inputToken).reduce((n, b) => n + BigInt(b.uiTokenAmount.amount), 0n);

@@ -32,10 +32,11 @@ import type { ExecutionDTO } from "./types";
 // quote API, in /v1/execute's shape, as Transit isn't in RAVN's race yet.
 // Sunrise's two (2026-12-08): its own unsigned version-1 orders (Sunrise's /v1/quotes) for a USDC -> NVDA buy, in
 // /v1/execute's shape: $100 (the solver's fill in the same transaction) and $600 (the order alone).
-// Kamino's four (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
+// Kamino's five (2026-12-10): RAVN's own builds (its Kamino adapter, from Kamino's instructions API) for Allez USDC, in
 // /v1/execute's shape: with RAVN's 25 bp fee inside, a 100 USDC deposit and two withdraws by a public holder of its shares,
-// 50 (from the vault's idle cash) and 5,000 (through its lending markets); without a fee, as RAVN's own app builds it,
-// another holder's withdraw of every share, which closes the emptied share account back to the holder.
+// 50 (from the vault's idle cash) and 5,000 (through its lending markets); and another holder's withdraw of every share,
+// which closes the emptied share account back to the holder: without a fee (Kamino's own close, as RAVN's app builds
+// it) and with RAVN's fee (RAVN's close, after the withdraw).
 const FIXTURES = JSON.parse(readFileSync(new URL("./guard.fixtures.json", import.meta.url), "utf8")) as {
   name: string;
   intent: SwapIntent;
@@ -1432,6 +1433,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     "-2 kv-alusdc->usdc kamino (withdraw from the vault's cash)",
     "-2 kv-alusdc->usdc kamino (withdraw from its lending markets)",
     "-2 kv-alusdc->usdc kamino (withdraw of every share, its account closed)",
+    "-2 kv-alusdc->usdc kamino (withdraw of every share with RAVN's fee, its account closed)",
   ];
 
   it("refuses the same transaction with Kamino's vault program swapped for another", () => {
