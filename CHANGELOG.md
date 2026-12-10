@@ -11,10 +11,12 @@ account other than the user's own for the token being swapped", so RAVN's API of
 
 ### Added
 
-- The check (`checkExecution`) reads Jupiter's swap (`route_v2` or `shared_accounts_route_v2`) before a Kamino deposit
-  of another token. The swap must pay the user's own account for the vault's token, with Jupiter's fees off.
-- The deposit may take no more from that account than the swap's floor, the least Jupiter pays or fails. One swap pays
-  one deposit. What the swap sells counts toward the swap's amount, from the user's own account for the input token.
+- The check (`checkExecution`) reads Jupiter's swap (`route_v2` or `shared_accounts_route_v2`) when it's the last venue
+  call before a Kamino deposit of another token. It must pay the user's own account for the vault's token, with
+  Jupiter's fees off.
+- The deposit may take no more from that account than the swap's floor, the least Jupiter pays there or fails.
+- One swap pays one deposit.
+- What the swap sells counts toward the swap's amount, and must come from the user's own account for the input token.
 - With `guard.solanaRpcUrl`, the simulation lets that deposit spend what the swap just paid, up to the deposit's own
   amount, and nothing the user held before.
 

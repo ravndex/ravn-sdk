@@ -55,7 +55,7 @@ export function checkSolanaTransaction(
   let computeLimit: bigint | undefined;
   let computePrice = 0n;
   const paidTo: Record<string, bigint> = { deposit: 0n, fee: 0n };
-  // The latest Jupiter call, read when it's a swap that could pay a Kamino deposit (jupiterRoute).
+  // A Jupiter swap that could pay a Kamino deposit (jupiterRoute), while it's the latest venue call.
   let swap: ReturnType<typeof jupiterRoute>;
 
   for (const ix of msg.instructions) {
@@ -156,10 +156,10 @@ export function checkSolanaTransaction(
       const from = acct(deposit ? 6 : 7);
       const amount = u64(data, 8);
       if (owns(user, from, ctx.inputToken)) tokenOut += amount;
-      else if (deposit && vault.token !== ctx.inputToken && owns(user, from, vault.token)) {
-        // Any token into a vault: Jupiter's swap just before pays the user's own account for the vault's token at least
-        // its floor, or fails, and this deposit takes no more than that from it. One swap pays one deposit. What the swap
-        // sells, from the user's own account for the input token, counts toward the swap's amount instead.
+      else if (deposit && owns(user, from, vault.token)) {
+        // Any token into a vault: Jupiter's swap, the last venue call before it, pays the user's own account for the vault's
+        // token at least its floor, or fails, and this deposit takes no more than that from it. One swap pays one deposit.
+        // What the swap sells, from the user's own account for the input token, counts toward the swap's amount instead.
         if (!swap || swap.user !== user || swap.to !== from || (swap.mint !== undefined && swap.mint !== vault.token) || amount > swap.floor || !owns(user, swap.source, ctx.inputToken)) {
           fail("The Solana transaction's Kamino deposit takes more of the vault's token than a Jupiter swap just before it is sure to pay in", { from });
         }
@@ -169,7 +169,8 @@ export function checkSolanaTransaction(
       continue;
     }
 
-    if (program === JUPITER_PROGRAM) swap = jupiterRoute(acct, data);
+    // Any other venue call between the swap and the deposit (all of them unread) clears it.
+    swap = program === JUPITER_PROGRAM ? jupiterRoute(acct, data) : undefined;
 
     if (!SOLANA_PROGRAMS.has(program)) fail("The Solana transaction calls a program RAVN doesn't route through", { program });
   }
@@ -298,23 +299,24 @@ export async function checkSolanaSimulation(
   // Every account of the user's the transaction touches: a call naming any of them is held to the lists below.
   const usersAccounts = [user, ...[...tokenAccount].filter(([, t]) => t.owner === user).map(([a]) => a)];
 
-  // What Jupiter's latest swap paid the user's account for a vault's token, up to its floor: a Kamino deposit from that
-  // account may spend it in a later instruction, up to its own amount, as Jupiter pays at least the floor there or fails.
-  let paying: { to: string; left: bigint } | undefined;
+  // What Jupiter's latest swap paid the user's account, up to its floor: a Kamino deposit of another token than the
+  // input, from that account, may spend it in a later instruction, up to its own amount, as Jupiter pays at least the
+  // floor there or fails.
+  let paying: { to: string; what: string; left: bigint } | undefined;
   msg.instructions.forEach((ix, n) => {
-    // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const at = (i: number) => keys[ix.indexes[i]];
     received = new Map();
     if (ix.program === KAMINO_VAULT_PROGRAM) {
       // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
       const vault = KAMINO_VAULTS.get(at(1));
       if (!vault) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
-      if (paying && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
+      if (paying && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
         const amount = u64(ix.data, 8);
-        if (asset(paying.to) === vault.token) received.set(vault.token, paying.left < amount ? paying.left : amount);
+        received.set(paying.what, paying.left < amount ? paying.left : amount);
         paying = undefined;
       }
     }
+    // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const kind = ix.program === SYSTEM_PROGRAM ? u32(ix.data, 0) : ix.data[0];
     if (ix.program === SYSTEM_PROGRAM && (kind === 0 || kind === 2)) transfer(at(0), at(1), "SOL", u64(ix.data, 4));
     else if (ix.program === SYSTEM_PROGRAM && kind === 3) transfer(at(0), at(1), "SOL", u64(ix.data, 4 + 32 + 8 + Number(u64(ix.data, 4 + 32))));
@@ -373,7 +375,7 @@ export async function checkSolanaSimulation(
       const route = jupiterRoute(at, ix.data);
       const what = route?.to !== undefined ? asset(route.to) : undefined;
       const paid = what !== undefined ? (received.get(what) ?? 0n) : 0n;
-      paying = route?.to !== undefined && route.user === user ? { to: route.to, left: paid < route.floor ? paid : route.floor } : undefined;
+      paying = route?.to !== undefined && what !== undefined && route.user === user ? { to: route.to, what, left: paid < route.floor ? paid : route.floor } : undefined;
     }
   });
   if (delegated.size) fail("The Solana transaction, simulated, leaves an allowance on one of the user's token accounts");
@@ -533,7 +535,8 @@ const owns = (owner: string, account: string | undefined, mint: string) =>
 /**
  * A Jupiter v6 route_v2 or shared_accounts_route_v2 (its on-chain IDL): who signs it, what it sells from, the account it
  * pays and its mint, how much it sells, and its floor, the least it pays that account or the swap fails:
- * quoted_out × (10,000 − slippage_bps) / 10,000, rounded down (seen at the unit on mainnet, 2026-12-10). Undefined for
+ * quoted_out × (10,000 − slippage_bps) / 10,000, rounded down (Jupiter's own minimum is that or one unit more, on mainnet
+ * 2026-12-10). Undefined for
  * any other Jupiter call, for a route_v2 paying an override account, and for one taking Jupiter's platform or
  * positive-slippage fee out of what it pays.
  */

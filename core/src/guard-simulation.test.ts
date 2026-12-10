@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { RavnClient } from "./client";
 import { checkExecution, verifyExecution } from "./guard";
 import { KAMINO_VAULTS } from "./guard-contracts";
+import { checkSolanaSimulation } from "./guard-solana";
 import type { SwapIntent } from "./guard";
 import { UnsafeExecutionError } from "./types";
 import type { ExecutionDTO } from "./types";
@@ -422,6 +423,41 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       tx.message.compiledInstructions[deposit].data = data;
       t.serialized = Buffer.from(tx.serialize()).toString("base64");
       await refuses(understated, /simulated, moves a token other than the one being swapped/);
+    }
+  });
+
+  it("carries a swap's payment only to the one deposit it may pay, as simulated alone (the structural check aside)", async () => {
+    const JUP = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+    const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+    type Ix = { programIdIndex: number; accountKeyIndexes: number[]; data: Uint8Array };
+    // The fixture's transaction edited in place, simulated with its unedited answer: the deposit's USDC then counts as
+    // the user's own, unless the swap's payment carries to it.
+    const simulatedAlone = (name: string, edit: (ixs: Ix[], swap: number, deposit: number) => void) => {
+      const f = fixture(name);
+      const t = (f.execution as { transaction: { serialized: string } }).transaction;
+      const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+      const { staticAccountKeys: keys, compiledInstructions: ixs } = tx.message;
+      const at = (program: string) => ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === program);
+      edit(ixs, at(JUP), at(KVAULT));
+      return checkSolanaSimulation(Buffer.from(tx.serialize()).toString("base64"), f.intent, { url: RPC, fetch: simulated(f.simulation) });
+    };
+    const write = (ix: Ix, change: (d: Buffer) => void) => {
+      const d = Buffer.from(ix.data);
+      change(d);
+      ix.data = d;
+    };
+    for (const name of FIXTURES.map((f) => f.name).filter((n) => n.includes("jupiter's swap, then the deposit"))) {
+      await expect(simulatedAlone(name, () => {})).resolves.toBeUndefined();
+      for (const [why, edit] of [
+        ["the swap signed by someone else", (ixs, s, d) => (ixs[s].accountKeyIndexes[0] = ixs[d].accountKeyIndexes[7])],
+        ["a floor under the deposit", (ixs, s) => write(ixs[s], (b) => b.writeUInt16LE(9_999, 24))],
+        ["another Jupiter call between", (ixs, s, d) => Object.assign(ixs[d - 1], { programIdIndex: ixs[s].programIdIndex, data: Buffer.alloc(8) })],
+        ["a deposit before it taking the payment", (ixs, _, d) => Object.assign(ixs[d - 1], { ...ixs[d] })],
+        ["a withdraw, not a deposit", (ixs, _, d) => write(ixs[d], (b) => Buffer.from("1383709baadc2239", "hex").copy(b))],
+        ["a deposit from another account", (ixs, _, d) => (ixs[d].accountKeyIndexes[6] = ixs[d].accountKeyIndexes[7])],
+      ] as [string, (ixs: Ix[], swap: number, deposit: number) => void][]) {
+        await expect(simulatedAlone(name, edit), `${name}: ${why}`).rejects.toThrow(/simulated, (moves|burns) a token other than the one being swapped/);
+      }
     }
   });
 

@@ -1625,6 +1625,14 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
     change(d);
     ix.data = d;
   };
+  // A call to another venue RAVN routes through (OKX's), its program added to the message's named keys.
+  const venueCall = (ixs: MessageCompiledInstruction[], m: MessageV0): MessageCompiledInstruction => {
+    const named = m.staticAccountKeys.length;
+    m.staticAccountKeys.push(new PublicKey("61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH"));
+    m.header.numReadonlyUnsignedAccounts += 1;
+    for (const ix of ixs) ix.accountKeyIndexes = ix.accountKeyIndexes.map((i) => (i < named ? i : i + 1));
+    return { programIdIndex: named, accountKeyIndexes: [], data: new Uint8Array() };
+  };
   const floor = (d: Buffer, args = 8) => (d.readBigUInt64LE(args + 8) * BigInt(10_000 - d.readUInt16LE(args + 16))) / 10_000n;
 
   it("reads RAVN's builds: each deposit is its swap's floor, and the swap sells the rest of the input after the fee", () => {
@@ -1658,6 +1666,7 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
       ["Jupiter's positive-slippage fee", (ixs, s) => write(ixs[s], (b) => b.writeUInt16LE(1, 28))],
       ["another Jupiter call", (ixs, s) => write(ixs[s], (b) => b.fill(0, 0, 8))],
       ["another Jupiter call between", (ixs, s, d) => ixs.splice(d, 0, { ...ixs[s], data: Buffer.alloc(8) })],
+      ["another venue's call between", (ixs, _, d, m) => ixs.splice(d, 0, venueCall(ixs, m))],
       ["the swap after the deposit", (ixs, s, d) => ixs.splice(d, 0, ...ixs.splice(s, 1))],
       ["two deposits off one swap", (ixs, _, d) => ixs.splice(d + 1, 0, { ...ixs[d] })],
       ["a named mint that isn't the vault's", (ixs, s) => (ixs[s].accountKeyIndexes[4] = ixs[s].accountKeyIndexes[0])],
@@ -1669,6 +1678,9 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
         const f = edited(name, edit);
         expect(() => checkExecution(f.execution, f.intent), `${name}: ${why}`).toThrow(SWAP_PAID);
       }
+      // The same venue call before the swap is no matter.
+      const earlier = edited(name, (ixs, s, _, m) => ixs.splice(s, 0, venueCall(ixs, m)));
+      expect(() => checkExecution(earlier.execution, earlier.intent)).not.toThrow();
       // A deposit from any other account, and into a vault RAVN doesn't list, are refused as before.
       const other = edited(name, (ixs, _, d) => (ixs[d].accountKeyIndexes[6] = ixs[d].accountKeyIndexes[7]));
       refuses(other.execution, other.intent, /Kamino vault call takes from an account other than the user's own/);
@@ -1695,6 +1707,8 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
         (ixs: MessageCompiledInstruction[], s: number) => (ixs[s].accountKeyIndexes[1] = ixs[s].accountKeyIndexes[5]),
         (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(d.readUInt16LE(25) + 1, 25),
         (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(1, 27),
+        (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(1, 29),
+        (ixs: MessageCompiledInstruction[], s: number) => (ixs[s].accountKeyIndexes[7] = ixs[s].accountKeyIndexes[1]),
       ]) {
         const bad = shared(name, change);
         refuses(bad.execution, bad.intent, SWAP_PAID);
