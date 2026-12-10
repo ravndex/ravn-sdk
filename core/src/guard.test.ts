@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { encodeFunctionData, parseAbi } from "viem";
-import { Transaction, VersionedTransaction } from "@solana/web3.js";
-import type { MessageCompiledInstruction } from "@solana/web3.js";
+import { PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
+import type { MessageCompiledInstruction, MessageV0 } from "@solana/web3.js";
 import { RavnClient } from "./client";
 import { checkExecution } from "./guard";
-import { KNOWN_CONTRACTS, separateSpender } from "./guard-contracts";
+import { KAMINO_VAULTS, KNOWN_CONTRACTS, separateSpender } from "./guard-contracts";
 import { base58Decode32 } from "./guard-solana";
 import type { SwapIntent } from "./guard";
 import { associatedTokenAddress, sha256 } from "./guard-solana";
@@ -1462,12 +1462,12 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
 
   // A fixture with its Kamino call (`at`) edited, written back by web3.js.
   const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
-  const edited = (name: string, edit: (ixs: MessageCompiledInstruction[], at: number, staticKeys: number) => void) => {
+  const edited = (name: string, edit: (ixs: MessageCompiledInstruction[], at: number, staticKeys: number, message: MessageV0) => void) => {
     const f = fixture(name);
     const t = (f.execution as { transaction: { serialized: string } }).transaction;
     const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
     const { compiledInstructions: ixs, staticAccountKeys: keys } = tx.message;
-    edit(ixs, ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === KVAULT), keys.length);
+    edit(ixs, ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === KVAULT), keys.length, tx.message as MessageV0);
     t.serialized = Buffer.from(tx.serialize()).toString("base64");
     return f;
   };
@@ -1513,6 +1513,59 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
           ixs[at].accountKeyIndexes[from] = swap(ixs[at], staticKeys);
         });
         refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own/);
+      }
+    }
+  });
+
+  it("holds the vault to one RAVN lists: loaded from entry 1 of that vault's own lookup table, or named", () => {
+    for (const name of KAMINO) {
+      // RAVN's builds load the vault (account 1) from Allez USDC's own table, entry 1; any listed vault's table there passes.
+      for (const table of KAMINO_VAULTS.values()) {
+        const f = edited(name, (_, __, ___, m) => {
+          m.addressTableLookups[0].accountKey = new PublicKey(table);
+        });
+        expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+      }
+      const refusals = [
+        // The same transaction with the vault loaded from another table (an attacker's own vault at its entry 1).
+        edited(name, (_, __, ___, m) => {
+          m.addressTableLookups[0].accountKey = new PublicKey(OTHER);
+        }),
+        // From another entry of the vault's own table.
+        edited(name, (_, __, ___, m) => {
+          const w = m.addressTableLookups[0].writableIndexes;
+          w[w.indexOf(1)] = 0;
+        }),
+        // Named, but not a vault RAVN lists (the call's account 2).
+        edited(name, (ixs, at) => {
+          ixs[at].accountKeyIndexes[1] = ixs[at].accountKeyIndexes[2];
+        }),
+      ];
+      for (const f of refusals) refuses(f.execution, f.intent, /Kamino vault call is into a vault RAVN doesn't list/);
+      // Named and listed passes.
+      const named = edited(name, (ixs, at, _, m) => {
+        m.staticAccountKeys[ixs[at].accountKeyIndexes[2]] = new PublicKey([...KAMINO_VAULTS.keys()][0]);
+        ixs[at].accountKeyIndexes[1] = ixs[at].accountKeyIndexes[2];
+      });
+      expect(() => checkExecution(named.execution, named.intent)).not.toThrow();
+    }
+  });
+
+  it("reads the vault's lookup across several tables: every table's writable entries first, then every read-only one", () => {
+    for (const name of KAMINO) {
+      // An attacker's table ahead of the vault's own, its entry 1 loaded read-only: every loaded account's place shifts.
+      const twoTables = (account1: (staticKeys: number, writable: number) => number | undefined) =>
+        edited(name, (ixs, at, staticKeys, m) => {
+          const writable = m.addressTableLookups[0].writableIndexes.length;
+          m.addressTableLookups.unshift({ accountKey: new PublicKey(OTHER), writableIndexes: [7], readonlyIndexes: [1] });
+          for (const ix of ixs) ix.accountKeyIndexes = ix.accountKeyIndexes.map((i) => (i < staticKeys ? i : i < staticKeys + writable ? i + 1 : i + 2));
+          const moved = account1(staticKeys, writable);
+          if (moved !== undefined) ixs[at].accountKeyIndexes[1] = moved;
+        });
+      const kept = twoTables(() => undefined);
+      expect(() => checkExecution(kept.execution, kept.intent)).not.toThrow();
+      for (const f of [twoTables((s) => s), twoTables((s, w) => s + 1 + w)]) {
+        refuses(f.execution, f.intent, /Kamino vault call is into a vault RAVN doesn't list/);
       }
     }
   });
