@@ -12,7 +12,8 @@ import { KAMINO_VAULTS, RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contra
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
  * Kamino's vault calls are read: each into a vault RAVN lists, taking at most its stated amount, from the user's own
- * account for the input token.
+ * account for the input token; or a deposit of the vault's token that Jupiter's swap just before it is sure to pay in
+ * (any token into a vault), its swap's amount then counted from the user's own account for the input token.
  */
 export function checkSolanaTransaction(
   serialized: string,
@@ -54,6 +55,8 @@ export function checkSolanaTransaction(
   let computeLimit: bigint | undefined;
   let computePrice = 0n;
   const paidTo: Record<string, bigint> = { deposit: 0n, fee: 0n };
+  // A Jupiter swap that could pay a Kamino deposit (jupiterRoute), while it's the latest venue call.
+  let swap: ReturnType<typeof jupiterRoute>;
 
   for (const ix of msg.instructions) {
     const program = ix.program;
@@ -141,20 +144,34 @@ export function checkSolanaTransaction(
       // the amount after the call's id is the most it takes, a deposit's token from the user's account at 6, a withdraw's
       // shares burned from the user's account at 7. The program uses the user's signature for nothing else, and pays
       // shares or tokens only into accounts the user owns.
-      const id = Array.from(data.subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
-      const from = KAMINO_DEPOSITS.includes(id) ? acct(6) : KAMINO_WITHDRAWS.includes(id) ? acct(7) : fail("The Solana transaction makes a Kamino vault call RAVN's swaps never make", { id });
+      const id = anchorId(data);
+      const deposit = KAMINO_DEPOSITS.includes(id);
+      if (!deposit && !KAMINO_WITHDRAWS.includes(id)) fail("The Solana transaction makes a Kamino vault call RAVN's swaps never make", { id });
       if (acct(0) !== user) fail("The Solana transaction makes a Kamino vault call for someone other than the user");
-      if (from === undefined || ![TOKEN_PROGRAM, TOKEN_2022_PROGRAM].some((p) => from === associatedTokenAddress(user, ctx.inputToken, p))) {
-        fail("The Solana transaction's Kamino vault call takes from an account other than the user's own for the token being swapped", { from });
-      }
       // The vault at 1: one RAVN lists, named, or loaded from entry 1 of that vault's own lookup table (Kamino's builds
       // load it from there). A table's entries never change: it only grows, and a closed one can't be made again.
       const slot = msg.loaded[(ix.indexes[1] ?? -1) - msg.keys.length];
-      const vault = acct(1) ?? (slot?.index === 1 ? [...KAMINO_VAULTS].find(([, table]) => table === slot.table)?.[0] : undefined);
-      if (vault === undefined || !KAMINO_VAULTS.has(vault)) fail("The Solana transaction's Kamino vault call is into a vault RAVN doesn't list", { vault: acct(1), lookup: slot });
-      tokenOut += u64(data, 8);
+      const vault = KAMINO_VAULTS.get(acct(1) ?? (slot?.index === 1 ? ([...KAMINO_VAULTS].find(([, v]) => v.table === slot.table)?.[0] ?? "") : ""));
+      if (!vault) fail("The Solana transaction's Kamino vault call is into a vault RAVN doesn't list", { vault: acct(1), lookup: slot });
+      const from = acct(deposit ? 6 : 7);
+      const amount = u64(data, 8);
+      if (owns(user, from, ctx.inputToken)) tokenOut += amount;
+      else if (deposit && vault.token !== WSOL_MINT && owns(user, from, vault.token)) {
+        // Any token into a vault: Jupiter's swap, the last venue call before it, pays the user's own account for the vault's
+        // token at least its floor, or fails, and this deposit takes no more than that from it. One swap pays one deposit.
+        // What the swap sells, from the user's own account for the input token, counts toward the swap's amount instead.
+        // Not into a SOL vault: RAVN swaps into none (Jupiter would unwrap what it pays).
+        if (!swap || swap.user !== user || swap.to !== from || (swap.mint !== undefined && swap.mint !== vault.token) || amount > swap.floor || !owns(user, swap.source, ctx.inputToken)) {
+          fail("The Solana transaction's Kamino deposit takes more of the vault's token than a Jupiter swap just before it is sure to pay in", { from });
+        }
+        tokenOut += swap.inAmount;
+        swap = undefined;
+      } else fail("The Solana transaction's Kamino vault call takes from an account other than the user's own for the token being swapped", { from });
       continue;
     }
+
+    // Any other venue call between the swap and the deposit (all of them unread) clears it.
+    swap = program === JUPITER_PROGRAM ? jupiterRoute(acct, data) : undefined;
 
     if (!SOLANA_PROGRAMS.has(program)) fail("The Solana transaction calls a program RAVN doesn't route through", { program });
   }
@@ -283,12 +300,24 @@ export async function checkSolanaSimulation(
   // Every account of the user's the transaction touches: a call naming any of them is held to the lists below.
   const usersAccounts = [user, ...[...tokenAccount].filter(([, t]) => t.owner === user).map(([a]) => a)];
 
+  // What Jupiter's latest swap paid the user's account, up to its floor: a Kamino deposit of another token than the
+  // input, from that account, may spend it in a later instruction, up to its own amount, as Jupiter pays at least the
+  // floor there or fails.
+  let paying: { to: string; what: string; left: bigint } | undefined;
   msg.instructions.forEach((ix, n) => {
-    received = new Map();
-    // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const at = (i: number) => keys[ix.indexes[i]];
-    // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
-    if (ix.program === KAMINO_VAULT_PROGRAM && !KAMINO_VAULTS.has(at(1))) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
+    received = new Map();
+    if (ix.program === KAMINO_VAULT_PROGRAM) {
+      // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
+      const vault = KAMINO_VAULTS.get(at(1));
+      if (!vault) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
+      if (paying?.what === vault.token && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
+        const amount = u64(ix.data, 8);
+        received.set(paying.what, paying.left < amount ? paying.left : amount);
+        paying = undefined;
+      }
+    }
+    // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const kind = ix.program === SYSTEM_PROGRAM ? u32(ix.data, 0) : ix.data[0];
     if (ix.program === SYSTEM_PROGRAM && (kind === 0 || kind === 2)) transfer(at(0), at(1), "SOL", u64(ix.data, 4));
     else if (ix.program === SYSTEM_PROGRAM && kind === 3) transfer(at(0), at(1), "SOL", u64(ix.data, 4 + 32 + 8 + Number(u64(ix.data, 4 + 32))));
@@ -342,6 +371,12 @@ export async function checkSolanaSimulation(
         // user's authority there. A venue's own (unnamed) programs move funds only through the above.
         fail("The Solana transaction, simulated, uses the user's authority over a stake account, program or lookup table", { program: call.programId });
       }
+    }
+    if (ix.program === JUPITER_PROGRAM) {
+      const route = jupiterRoute(at, ix.data);
+      const what = route?.to !== undefined ? asset(route.to) : undefined;
+      const paid = what !== undefined ? (received.get(what) ?? 0n) : 0n;
+      paying = route?.to !== undefined && what !== undefined && route.user === user ? { to: route.to, what, left: paid < route.floor ? paid : route.floor } : undefined;
     }
   });
   if (delegated.size) fail("The Solana transaction, simulated, leaves an allowance on one of the user's token accounts");
@@ -487,6 +522,34 @@ const MEMO_V1_PROGRAM = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
 const KAMINO_VAULT_PROGRAM = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
 const KAMINO_DEPOSITS = ["f223c68952e1f2b6", "4a7f805004ddc15b"];
 const KAMINO_WITHDRAWS = ["b712469c946da122", "1383709baadc2239"];
+/** Jupiter's v6 program (allowed by name), and its two swaps that can pay a Kamino deposit: route_v2, shared_accounts_route_v2. */
+const JUPITER_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+const JUPITER_ROUTE_V2 = "bb64facc31c4af14";
+const JUPITER_SHARED_ROUTE_V2 = "d19853937cfed8e9";
+
+const anchorId = (data: Uint8Array) => Array.from(data.subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
+
+/** Whether `account` is `owner`'s own associated account for `mint` (either token program). */
+const owns = (owner: string, account: string | undefined, mint: string) =>
+  account !== undefined && [TOKEN_PROGRAM, TOKEN_2022_PROGRAM].some((p) => account === associatedTokenAddress(owner, mint, p));
+
+/**
+ * A Jupiter v6 route_v2 or shared_accounts_route_v2 (its on-chain IDL): who signs it, what it sells from, the account it
+ * pays and its mint, how much it sells, and its floor, the least it pays that account or the swap fails:
+ * quoted_out × (10,000 − slippage_bps) / 10,000, rounded down (Jupiter's own minimum is that or one unit more, on mainnet
+ * 2026-12-10). Undefined for
+ * any other Jupiter call, for a route_v2 paying an override account, and for one taking Jupiter's platform or
+ * positive-slippage fee out of what it pays.
+ */
+function jupiterRoute(acct: (i: number) => string | undefined, data: Uint8Array) {
+  const id = anchorId(data);
+  const args = id === JUPITER_ROUTE_V2 ? 8 : id === JUPITER_SHARED_ROUTE_V2 ? 9 : undefined;
+  if (args === undefined || (args === 8 && acct(7) !== JUPITER_PROGRAM)) return undefined;
+  if (u16(data, args + 18) !== 0 || u16(data, args + 20) !== 0) return undefined;
+  const [user, source, to, mint] = (args === 8 ? [0, 1, 2, 4] : [1, 2, 5, 7]).map(acct);
+  const slippage = BigInt(Math.min(u16(data, args + 16), 10_000));
+  return { user, source, to, mint, inAmount: u64(data, args), floor: (u64(data, args + 8) * (10_000n - slippage)) / 10_000n };
+}
 /** Rent of a token account (165 bytes), what opening one costs its payer. */
 const ATA_RENT_LAMPORTS = 2_039_280n;
 /** Account rent a swap may cost beside its amount: ~9 token accounts' worth. */
@@ -505,6 +568,10 @@ function payee(strict: { payees: Map<string, string> }, to: string | undefined, 
   return p;
 }
 
+const u16 = (d: Uint8Array, at: number): number => {
+  if (at + 2 > d.length) fail("A Solana instruction is cut short");
+  return d[at] | (d[at + 1] << 8);
+};
 const u32 = (d: Uint8Array, at: number): number => {
   if (at + 4 > d.length) fail("A Solana instruction is cut short");
   return (d[at] | (d[at + 1] << 8) | (d[at + 2] << 16) | (d[at + 3] << 24)) >>> 0;

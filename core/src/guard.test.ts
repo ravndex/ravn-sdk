@@ -1520,7 +1520,7 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
   it("holds the vault to one RAVN lists: loaded from entry 1 of that vault's own lookup table, or named", () => {
     for (const name of KAMINO) {
       // RAVN's builds load the vault (account 1) from Allez USDC's own table, entry 1; any listed vault's table there passes.
-      for (const table of KAMINO_VAULTS.values()) {
+      for (const { table } of KAMINO_VAULTS.values()) {
         const f = edited(name, (_, __, ___, m) => {
           m.addressTableLookups[0].accountKey = new PublicKey(table);
         });
@@ -1570,6 +1570,26 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     }
   });
 
+  it("reads Allez SOL, whose token is wrapped SOL: native SOL in and out, each held to the swap and to the vault", () => {
+    const deposits = ["-2 sol->kv-alsol kamino (deposit)", "-2 sol->kv-alsol kamino (deposit, with a fee)"];
+    const withdraws = ["-2 kv-alsol->sol kamino (withdraw from the vault's cash)", "-2 kv-alsol->sol kamino (withdraw from the vault's cash, with a fee)"];
+    for (const name of [...deposits, ...withdraws]) {
+      const unlisted = edited(name, (_, __, ___, m) => (m.addressTableLookups[0].accountKey = new PublicKey(OTHER)));
+      refuses(unlisted.execution, unlisted.intent, /Kamino vault call is into a vault RAVN doesn't list/);
+    }
+    for (const name of deposits) {
+      // The deposit's SOL counts with the fee and the accounts' rent; past the 0.02 SOL of rent allowed beside it, refused.
+      const over = edited(name, (ixs, at) => withAmount(ixs[at], BigInt(fixture(name).intent.inputAmount) + 20_000_001n));
+      refuses(over.execution, over.intent, /more SOL than the swap and its account rent/);
+      const other = edited(name, (ixs, at) => (ixs[at].accountKeyIndexes[6] = ixs[at].accountKeyIndexes[7]));
+      refuses(other.execution, other.intent, /Kamino vault call takes from an account other than the user's own/);
+    }
+    for (const name of withdraws) {
+      const over = edited(name, (ixs, at) => withAmount(ixs[at], stated(ixs[at]) + 1n));
+      refuses(over.execution, over.intent, /more of the token than the swap's amount/);
+    }
+  });
+
   it("adds up several withdraw calls (Kamino splits a large one across its markets): the swap's shares pass, one more doesn't", () => {
     const split = (extra: bigint) =>
       edited("-2 kv-alusdc->usdc kamino (withdraw from its lending markets)", (ixs, at) => {
@@ -1595,6 +1615,143 @@ describe("checkExecution: Kamino Earn deposits and withdraws", () => {
     bytes[at] = 2; // destination: key 2, the vault's own USDC account
     tx.serialized = bytes.toString("base64");
     refuses(f.execution, f.intent, /closes the user's account to someone else/);
+  });
+});
+
+describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap just before", () => {
+  const SWAPPED = [
+    "-2 sol->kv-alusdc kamino (jupiter's swap, then the deposit)",
+    "-2 sol->kv-stkusdc kamino (jupiter's swap, then the deposit, with a fee)",
+    "-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)",
+    "-2 jup->kv-re7usdc kamino (jupiter's swap, then the deposit, with a fee)",
+    "-2 bonk->kv-stkusdc kamino (jupiter's swap, then the deposit)",
+  ];
+  const JUP = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+  const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+  const SWAP_PAID = /Kamino deposit takes more of the vault's token than a Jupiter swap just before it is sure to pay in/;
+  // A fixture with its Jupiter swap (`swap`) and Kamino deposit (`deposit`) edited, written back by web3.js.
+  const edited = (name: string, edit: (ixs: MessageCompiledInstruction[], swap: number, deposit: number, m: MessageV0) => void) => {
+    const f = fixture(name);
+    const t = (f.execution as { transaction: { serialized: string } }).transaction;
+    const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+    const m = tx.message as MessageV0;
+    const at = (program: string) => m.compiledInstructions.findIndex((ix) => m.staticAccountKeys[ix.programIdIndex].toBase58() === program);
+    edit(m.compiledInstructions, at(JUP), at(KVAULT), m);
+    t.serialized = Buffer.from(tx.serialize()).toString("base64");
+    return f;
+  };
+  const write = (ix: MessageCompiledInstruction, change: (d: Buffer) => void) => {
+    const d = Buffer.from(ix.data);
+    change(d);
+    ix.data = d;
+  };
+  // `key` added to the message's named keys (read-only), every lookup-table account's place moved one on: its index.
+  const name = (ixs: MessageCompiledInstruction[], m: MessageV0, key: string) => {
+    const named = m.staticAccountKeys.length;
+    m.staticAccountKeys.push(new PublicKey(key));
+    m.header.numReadonlyUnsignedAccounts += 1;
+    for (const ix of ixs) ix.accountKeyIndexes = ix.accountKeyIndexes.map((i) => (i < named ? i : i + 1));
+    return named;
+  };
+  // A call to another venue RAVN routes through (OKX's).
+  const venueCall = (ixs: MessageCompiledInstruction[], m: MessageV0): MessageCompiledInstruction => ({
+    programIdIndex: name(ixs, m, "61DFfeTKM7trxYcPQCM78bJ794ddZprZpAwAnLiwTpYH"),
+    accountKeyIndexes: [],
+    data: new Uint8Array(),
+  });
+  const floor = (d: Buffer, args = 8) => (d.readBigUInt64LE(args + 8) * BigInt(10_000 - d.readUInt16LE(args + 16))) / 10_000n;
+
+  it("reads RAVN's builds: each deposit is its swap's floor, and the swap sells the rest of the input after the fee", () => {
+    for (const name of SWAPPED) {
+      edited(name, (ixs, swap, deposit) => {
+        expect(Buffer.from(ixs[deposit].data).readBigUInt64LE(8)).toBe(floor(Buffer.from(ixs[swap].data)));
+      });
+    }
+  });
+
+  it("counts what the swap sells toward the swap's amount", () => {
+    for (const name of SWAPPED) {
+      const over = (extra: bigint) =>
+        edited(name, (ixs, swap) => write(ixs[swap], (d) => d.writeBigUInt64LE(BigInt(fixture(name).intent.inputAmount) + extra, 8)));
+      // Selling SOL, the budget also holds 0.02 SOL of account rent.
+      const f = over(20_000_001n);
+      refuses(f.execution, f.intent, /more (SOL than the swap and its account rent|of the token than the swap's amount)/);
+      if (name.startsWith("-2 sol")) continue;
+      const one = edited(name, (ixs, swap) => write(ixs[swap], (d) => d.writeBigUInt64LE(d.readBigUInt64LE(8) + 1n, 8)));
+      refuses(one.execution, one.intent, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("refuses a deposit its swap isn't sure to pay: elsewhere, for less, after it, or not Jupiter's plain swap", () => {
+    const cases: [string, (ixs: MessageCompiledInstruction[], swap: number, deposit: number, m: MessageV0) => void][] = [
+      ["the swap pays another account", (ixs, s) => (ixs[s].accountKeyIndexes[2] = ixs[s].accountKeyIndexes[1])],
+      ["route_v2's override set", (ixs, s) => (ixs[s].accountKeyIndexes[7] = ixs[s].accountKeyIndexes[2])],
+      ["one unit over the floor", (ixs, _, d) => write(ixs[d], (b) => b.writeBigUInt64LE(b.readBigUInt64LE(8) + 1n, 8))],
+      ["a looser slippage", (ixs, s) => write(ixs[s], (b) => b.writeUInt16LE(b.readUInt16LE(24) + 1, 24))],
+      ["Jupiter's platform fee", (ixs, s) => write(ixs[s], (b) => b.writeUInt16LE(1, 26))],
+      ["Jupiter's positive-slippage fee", (ixs, s) => write(ixs[s], (b) => b.writeUInt16LE(1, 28))],
+      ["another Jupiter call", (ixs, s) => write(ixs[s], (b) => b.fill(0, 0, 8))],
+      ["another Jupiter call between", (ixs, s, d) => ixs.splice(d, 0, { ...ixs[s], data: Buffer.alloc(8) })],
+      ["another venue's call between", (ixs, _, d, m) => ixs.splice(d, 0, venueCall(ixs, m))],
+      ["the swap after the deposit", (ixs, s, d) => ixs.splice(d, 0, ...ixs.splice(s, 1))],
+      ["two deposits off one swap", (ixs, _, d) => ixs.splice(d + 1, 0, { ...ixs[d] })],
+      ["a named mint that isn't the vault's", (ixs, s) => (ixs[s].accountKeyIndexes[4] = ixs[s].accountKeyIndexes[0])],
+      ["a swap signed by someone else", (ixs, s, d) => (ixs[s].accountKeyIndexes[0] = ixs[d].accountKeyIndexes[7])],
+      ["a swap selling from another account", (ixs, s, d) => (ixs[s].accountKeyIndexes[1] = ixs[d].accountKeyIndexes[7])],
+    ];
+    for (const name of SWAPPED) {
+      for (const [why, edit] of cases) {
+        const f = edited(name, edit);
+        expect(() => checkExecution(f.execution, f.intent), `${name}: ${why}`).toThrow(SWAP_PAID);
+      }
+      // The same venue call before the swap is no matter.
+      const earlier = edited(name, (ixs, s, _, m) => ixs.splice(s, 0, venueCall(ixs, m)));
+      expect(() => checkExecution(earlier.execution, earlier.intent)).not.toThrow();
+      // A deposit from any other account, and into a vault RAVN doesn't list, are refused as before.
+      const other = edited(name, (ixs, _, d) => (ixs[d].accountKeyIndexes[6] = ixs[d].accountKeyIndexes[7]));
+      refuses(other.execution, other.intent, /Kamino vault call takes from an account other than the user's own/);
+      const unlisted = edited(name, (_, __, ___, m) => (m.addressTableLookups[0].accountKey = new PublicKey(OTHER)));
+      refuses(unlisted.execution, unlisted.intent, /Kamino vault call is into a vault RAVN doesn't list/);
+    }
+  });
+
+  it("pays no SOL vault: RAVN swaps into none, so a swap paying the user's wrapped SOL into Allez SOL is refused", () => {
+    // JUP → RWA USDC with the vault loaded from Allez SOL's table, and the swap and the deposit both on the user's own
+    // wrapped-SOL account: every other condition holds.
+    const allezSol = KAMINO_VAULTS.get("A1so1bPD3W1TfeFwboDh8yfAAVaVtcdAYBYCjhg2mJQ")!;
+    const f = edited("-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)", (ixs, s, d, m) => {
+      m.addressTableLookups[0].accountKey = new PublicKey(allezSol.table);
+      const wsol = name(ixs, m, associatedTokenAddress(USER, allezSol.token, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")!);
+      ixs[s].accountKeyIndexes[2] = ixs[d].accountKeyIndexes[6] = wsol;
+    });
+    refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own for the token being swapped/);
+  });
+
+  it("reads shared_accounts_route_v2 too: the user at 1, the account it pays at 5, its amounts a byte later", () => {
+    // RAVN's route_v2, rewritten as Jupiter's shared-accounts swap (its accounts and arguments moved, its route unchanged).
+    const shared = (name: string, change: (ixs: MessageCompiledInstruction[], s: number, args: Buffer) => void = () => {}) =>
+      edited(name, (ixs, s) => {
+        const r = ixs[s].accountKeyIndexes;
+        ixs[s].accountKeyIndexes = [r[9], r[0], r[1], r[8], r[8], r[2], r[3], r[4], r[5], r[6], r[8], r[9], ...r.slice(10)];
+        const d = Buffer.concat([Buffer.from("d19853937cfed8e9", "hex"), Buffer.from([0]), Buffer.from(ixs[s].data).subarray(8)]);
+        change(ixs, s, d);
+        ixs[s].data = d;
+      });
+    for (const name of SWAPPED) {
+      const f = shared(name);
+      expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+      for (const change of [
+        (ixs: MessageCompiledInstruction[], s: number) => (ixs[s].accountKeyIndexes[5] = ixs[s].accountKeyIndexes[2]),
+        (ixs: MessageCompiledInstruction[], s: number) => (ixs[s].accountKeyIndexes[1] = ixs[s].accountKeyIndexes[5]),
+        (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(d.readUInt16LE(25) + 1, 25),
+        (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(1, 27),
+        (_: MessageCompiledInstruction[], __: number, d: Buffer) => d.writeUInt16LE(1, 29),
+        (ixs: MessageCompiledInstruction[], s: number) => (ixs[s].accountKeyIndexes[7] = ixs[s].accountKeyIndexes[1]),
+      ]) {
+        const bad = shared(name, change);
+        refuses(bad.execution, bad.intent, SWAP_PAID);
+      }
+    }
   });
 });
 
