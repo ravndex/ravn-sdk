@@ -8,9 +8,12 @@ import { KAMINO_VAULTS, RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contra
  * plus account rent, at most `feeCap` of it to RAVN, never another token, never an approval, a
  * change of owner or a durable nonce.
  *
- * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX, Sunrise) moves. The
+ * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX) moves. The
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
+ * Sunrise's order is read: a buy for the user, out of and into the user's own accounts, its amount counted toward the
+ * swap's, any fee it names paid only to RAVN within the fee, laid out as every order has been. Its only other call
+ * allowed is a solver's fill.
  * Kamino's vault calls are read: each into a vault RAVN lists, taking at most its stated amount, from the user's own
  * account for the input token; or a deposit of the vault's token that Jupiter's swap just before it is sure to pay in
  * (any token into a vault), its swap's amount then counted from the user's own account for the input token.
@@ -169,6 +172,43 @@ export function checkSolanaTransaction(
       } else fail("The Solana transaction's Kamino vault call takes from an account other than the user's own for the token being swapped", { from });
       continue;
     }
+
+    if (program === SUNRISE_PROGRAM && anchorId(data) === SUNRISE_OPEN_ORDER) {
+      // Sunrise's stock buy opens an order the user's USDC goes into; a solver fills it with the stock, in the same
+      // transaction or a later one. Read: a buy (byte 8: 0), by and for the user (accounts 1 and 9), spending the token
+      // being swapped from the user's own account (3, 11) and paying the stock it names (2) into the user's own account
+      // (10), the amount it takes (bytes 25–32) counted toward the swap's, and any integrator fee it names (byte 58, in
+      // basis points of that amount) paid only to RAVN's fee wallet and its accounts (16–18), within the fee. Every byte
+      // whose meaning isn't known is held to the value every order has had (66 bytes; u64 1 at 17 and 33; byte 57 1;
+      // bytes 59–65 0), as RAVN's server holds it: an order laid out otherwise is refused, never read past.
+      if (
+        data.length !== 66 ||
+        data[8] !== 0 ||
+        u64(data, 17) !== 1n ||
+        u64(data, 33) !== 1n ||
+        data[57] !== 1 ||
+        data.subarray(59).some((b) => b !== 0)
+      ) {
+        fail("The Solana transaction's Sunrise order isn't a buy laid out as RAVN's swaps make it");
+      }
+      if (acct(1) !== user || acct(9) !== user) fail("The Solana transaction's Sunrise order is for someone other than the user");
+      const stock = acct(2);
+      if (acct(3) !== ctx.inputToken || !owns(user, acct(11), ctx.inputToken)) {
+        fail("The Solana transaction's Sunrise order spends from an account other than the user's own for the token being swapped", { from: acct(11) });
+      }
+      if (stock === undefined || !owns(user, acct(10), stock)) fail("The Solana transaction's Sunrise order pays an account other than the user's own", { to: acct(10) });
+      const taken = u64(data, 25);
+      const feeBps = BigInt(data[58]);
+      if (feeBps > 0n && (acct(16) !== feeWallet || !owns(feeWallet, acct(17), ctx.inputToken) || stock === undefined || !owns(feeWallet, acct(18), stock))) {
+        fail("The Solana transaction's Sunrise order pays its fee to someone other than RAVN", { to: acct(16) });
+      }
+      tokenOut += taken;
+      toRavn += (taken * feeBps) / 10_000n;
+      swap = undefined;
+      continue;
+    }
+    // Sunrise's only other call in RAVN's swaps: a solver's fill, which the user doesn't fund.
+    if (program === SUNRISE_PROGRAM && anchorId(data) !== SUNRISE_FILL_ORDER) fail("The Solana transaction makes a Sunrise call RAVN's swaps never make");
 
     // Any other venue call between the swap and the deposit (all of them unread) clears it.
     swap = program === JUPITER_PROGRAM ? jupiterRoute(acct, data) : undefined;
@@ -527,6 +567,10 @@ const JUPITER_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const JUPITER_ROUTE_V2 = "bb64facc31c4af14";
 const JUPITER_SHARED_ROUTE_V2 = "d19853937cfed8e9";
 
+/** Sunrise's rfq program and its two calls in RAVN's swaps: open a buy order (read: checkSolanaTransaction) and a solver's fill. */
+const SUNRISE_PROGRAM = "HqJ8ToyS6dqZiaMX51CTm1H6tzi6aVJ7DE4ERnGXzQHG";
+const SUNRISE_OPEN_ORDER = "4e2f3af51cf314c6";
+const SUNRISE_FILL_ORDER = "c74b66f729eec29a";
 const anchorId = (data: Uint8Array) => Array.from(data.subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
 
 /** Whether `account` is `owner`'s own associated account for `mint` (either token program). */
@@ -600,6 +644,13 @@ interface Message {
 }
 
 /**
+ * Whether a wire transaction is version 1 (web3.js 1.99's MessageV1: Sunrise's orders). It puts the message first and
+ * its signatures after it; legacy and v0 start with the signature count, whose first byte can't have the high bit set
+ * (128+ signatures). web3.js 1.x reads one but can't re-encode it: a wallet signs its bytes as given.
+ */
+export const isSolanaV1 = (bytes: Uint8Array): boolean => bytes[0] === 0x81;
+
+/**
  * A wire transaction (legacy, v0 or v1). Accounts loaded from address lookup tables can't be named
  * without an RPC, so they read as undefined: a check that needs one fails closed. Programs and
  * signers can't come from a lookup table, so those are always known.
@@ -633,9 +684,7 @@ function parseMessage(b64: string): Message {
   };
 
   need(1);
-  // Version 1 (web3.js 1.99's MessageV1) puts the message first and its signatures after it; legacy and
-  // v0 start with the signature count, whose first byte can't have the high bit set (128+ signatures).
-  if (b[0] === 0x81) {
+  if (isSolanaV1(b)) {
     // Within v1's 4,096 bytes (web3.js's V1_TRANSACTION_SIZE_LIMIT) a v1 has under 128 signers, so its bytes
     // can't also read as a legacy transaction: "81 80 00", 128 signers here, is a signature count of 1 to an
     // older reader (web3.js before 1.99), with a message of anyone's choosing after it.

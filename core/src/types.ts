@@ -155,6 +155,13 @@ export interface GetQuoteParams {
    * bc1q wallet it adds routes paid in one transaction RAVN builds (Layerswap from Bitcoin). Leave it
    * unset if you don't sign PSBTs: those routes would otherwise win and fail at execute. */
   signBitcoinPsbt?: boolean;
+  /** Set, with broadcastViaRavn, when your app's Solana wallet signs a version-1 transaction's bytes as
+   * given: it adds Sunrise's stock orders (USDC into Backpack's tokenized stocks on Solana), posted back
+   * through submitTransaction, never broadcast. web3.js 1.x can't re-encode one, so sign the raw bytes:
+   * solanaHandlers from "@ravnexchange/sdk/solana" with signRawTransaction (walletStandardRawSigner), and
+   * signsSolanaV1(wallet) to tell whether the connected wallet can. Leave it unset otherwise: those
+   * orders would win and fail at signing. */
+  signSolanaV1?: boolean;
   /** End the swap with a call into a contract on the output chain (a vault, perps or privacy-pool
    * deposit) instead of paying outputToken to destinationAddress. Only a contract and function RAVN
    * has registered on your key; Relay and Across only. See ContractCall and the API's `call`. */
