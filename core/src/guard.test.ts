@@ -2571,3 +2571,86 @@ describe("checkExecution: Circle's CCTP burn", () => {
     refuses(t.e, t.intent, /sends value|native coin/);
   });
 });
+
+// Sunrise's order is read (0.4.49): a buy for the user, from and into the user's own accounts, its amount counted toward
+// the swap's, an integrator fee paid only to RAVN within the fee. The real orders of 2026-12-10: 25 bp, $2 of NVDA.
+describe("checkExecution: Sunrise's order read (integrator fee, amount, the user's accounts)", () => {
+  const FEE = "-2 usdc->nvda sunrise (v1, RAVN's 25 bp integrator fee, filled in it)";
+  const TAGGED = "-2 usdc->nvda sunrise (v1, tagged with RAVN's memo, no fee)";
+  // In a v1 message each instruction's account indexes run straight into its data: the open instruction's 23 accounts
+  // end where its data (Sunrise's open id) begins. Accounts 1 and 9 are the user, the fee payer (key 0).
+  const editOpen = (name: string, edit: (b: Buffer, at: { accounts: number; data: number }) => void) => {
+    const f = fixture(name);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const b = Buffer.from(tx.serialized, "base64");
+    const data = b.indexOf(Buffer.from("4e2f3af51cf314c6", "hex"));
+    const accounts = data - 23;
+    expect(data > 0 && b.indexOf(Buffer.from("4e2f3af51cf314c6", "hex"), data + 1) === -1 && b[accounts + 1] === 0 && b[accounts + 9] === 0).toBe(true);
+    edit(b, { accounts, data });
+    tx.serialized = b.toString("base64");
+    return f;
+  };
+  const swap = (b: Buffer, at: number, i: number, j: number) => ([b[at + i], b[at + j]] = [b[at + j], b[at + i]]);
+
+  it("accepts the order as built, and refuses it for another wallet or a smaller amount", () => {
+    const f = editOpen(FEE, () => {});
+    expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+    refuses(f.execution, { ...f.intent, userAddress: OTHER }, /isn't signed by the user's wallet/);
+    refuses(f.execution, { ...f.intent, inputAmount: "1999999" }, /more of the token than the swap's amount/);
+  });
+
+  it("refuses a sell, and an order spending from or paying into accounts not the user's own", () => {
+    const sell = editOpen(FEE, (b, at) => void (b[at.data + 8] = 1));
+    refuses(sell.execution, sell.intent, /Sunrise order isn't a buy/);
+    // The user's stock account and USDC account swapped (accounts 10 and 11).
+    const swapped = editOpen(FEE, (b, at) => swap(b, at.accounts, 10, 11));
+    refuses(swapped.execution, swapped.intent, /spends from an account other than the user's own|pays an account other than the user's own/);
+    // The buyer (account 9) another key: the order's own account.
+    const buyer = editOpen(FEE, (b, at) => void (b[at.accounts + 9] = b[at.accounts + 0]));
+    refuses(buyer.execution, buyer.intent, /Sunrise order is for someone other than the user/);
+  });
+
+  it("refuses a fee paid to anyone but RAVN, or above the fee", () => {
+    // RAVN's fee wallet and its USDC account swapped; its USDC and stock accounts swapped.
+    for (const [i, j] of [[16, 17], [17, 18]]) {
+      const f = editOpen(FEE, (b, at) => swap(b, at.accounts, i, j));
+      refuses(f.execution, f.intent, /pays its fee to someone other than RAVN/);
+    }
+    // A fee named on an order whose fee accounts aren't RAVN's (the no-fee order, its byte set to 25 bp).
+    const unpaid = editOpen(TAGGED, (b, at) => void (b[at.data + 58] = 25));
+    refuses(unpaid.execution, unpaid.intent, /pays its fee to someone other than RAVN/);
+    // 200 bp of the order's 2 USDC: past the 1% (20,000) a fee may be with no fee stated.
+    const over = editOpen(FEE, (b, at) => void (b[at.data + 58] = 200));
+    refuses(over.execution, over.intent, /pays RAVN more than its fee/);
+    // 100 bp: within it.
+    const max = editOpen(FEE, (b, at) => void (b[at.data + 58] = 100));
+    expect(() => checkExecution(max.execution, max.intent)).not.toThrow();
+  });
+
+  it("refuses an order laid out otherwise: every byte whose meaning isn't known is held, the fee read from its one byte", () => {
+    // A fee field wider than byte 58 would read as no fee here and skip the check on who it's paid to: 0 at 58,
+    // 30 at 60, the fee accounts the solver's.
+    const wider = editOpen(FEE, (b, at) => {
+      b[at.data + 58] = 0;
+      b[at.data + 60] = 30;
+      for (const i of [16, 17, 18]) b[at.accounts + i] = b[at.accounts + 6];
+    });
+    refuses(wider.execution, wider.intent, /isn't a buy laid out as RAVN's swaps make it/);
+    for (const [offset, value] of [[57, 0], [57, 2], [17, 0xe8], [33, 0xe8], [59, 1], [65, 1]] as const) {
+      const f = editOpen(FEE, (b, at) => void (b[at.data + offset] = value));
+      refuses(f.execution, f.intent, /isn't a buy laid out as RAVN's swaps make it/);
+    }
+  });
+
+  it("refuses a Sunrise call RAVN's swaps never make: only its open and a solver's fill", () => {
+    // The fill's id changed (it names the user too).
+    const f = fixture(FEE);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const b = Buffer.from(tx.serialized, "base64");
+    const fill = b.indexOf(Buffer.from("c74b66f729eec29a", "hex"));
+    expect(fill > 0).toBe(true);
+    b[fill + 7] ^= 1;
+    tx.serialized = b.toString("base64");
+    refuses(f.execution, f.intent, /makes a Sunrise call RAVN's swaps never make/);
+  });
+});

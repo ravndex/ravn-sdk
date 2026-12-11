@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { Keypair, SendTransactionError, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { confirmSolanaBroadcast, simulateOrThrow, solanaHandlers } from "./solana";
+import { confirmSolanaBroadcast, signsSolanaV1, simulateOrThrow, solanaHandlers, walletStandardRawSigner } from "./solana";
+import guardFixtures from "./guard.fixtures.json";
+import signedPairs from "./solana-v1-signed.fixtures.json";
 import { SentUnclearError } from "./execute-and-track";
 import { base58 } from "./guard-solana";
 
@@ -269,4 +271,101 @@ describe("solanaHandlers", () => {
     await expect(solanaHandlers({ connection: older as never, wallet, VersionedTransaction }).sendSolanaTransaction!(unsigned())).rejects.toThrow(/failed to send transaction/);
     expect(older.sendRawTransaction).toHaveBeenCalledOnce();
   }, 15_000); // three sends, each waiting the real 2 s between re-sends
+});
+
+// Sunrise's stock orders are version-1 transactions: web3.js 1.x reads one but can't re-encode it, so the wallet signs
+// the raw bytes (Wallet Standard), and the order is posted back to RAVN, never broadcast. A real order (2026-12-08).
+describe("solanaHandlers: version-1 transactions (Sunrise's stock orders)", () => {
+  const order = (guardFixtures as { name: string; execution: { transaction?: { serialized?: string } } }[]).find(
+    (f) => f.name === "-2 usdc->nvda sunrise (v1, the solver's fill in the same transaction)"
+  )!.execution.transaction!.serialized!;
+  const bytes = Uint8Array.from(Buffer.from(order, "base64"));
+  // The wallet's answer: the user's signature (the first, right after the message) filled in.
+  const firstSig = bytes.length - 64 * bytes[1];
+  const signedBytes = Uint8Array.from(bytes, (b, i) => (i >= firstSig && i < firstSig + 64 ? 7 : b));
+  const wallet = { signTransaction: vi.fn() };
+  const connection = { simulateTransaction: vi.fn(), sendRawTransaction: vi.fn() };
+
+  it("signs the raw bytes and returns the wallet's untouched: never web3.js, never simulated, never sent", async () => {
+    const signRawTransaction = vi.fn(async (tx: Uint8Array) => {
+      expect([...tx]).toEqual([...bytes]);
+      return signedBytes;
+    });
+    const out = await solanaHandlers({ connection: connection as never, wallet, VersionedTransaction, signRawTransaction }).signSolanaTransaction!(order);
+    expect(out).toBe(Buffer.from(signedBytes).toString("base64"));
+    expect(wallet.signTransaction).not.toHaveBeenCalled();
+    expect(connection.simulateTransaction).not.toHaveBeenCalled();
+    expect(connection.sendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  it("passes the real orders as Solflare signed them: longer, its own checks appended, the user's signature first", async () => {
+    for (const pair of signedPairs.pairs) {
+      const answer = Uint8Array.from(Buffer.from(pair.signed, "base64"));
+      expect(answer.length).toBeGreaterThan(Buffer.from(pair.unsigned, "base64").length);
+      const handlers = solanaHandlers({ connection: connection as never, wallet, VersionedTransaction, signRawTransaction: vi.fn(async () => answer) });
+      expect(await handlers.signSolanaTransaction!(pair.unsigned)).toBe(pair.signed);
+    }
+  });
+
+  it("refuses an answer the wallet didn't sign as the swap's wallet: unsigned, another fee payer, other signers, not version 1", async () => {
+    const [pair] = signedPairs.pairs;
+    const real = Uint8Array.from(Buffer.from(pair.signed, "base64"));
+    const first = real.length - 64 * real[1];
+    const edited = (edit: (b: Uint8Array) => void) => {
+      const b = real.slice();
+      edit(b);
+      return b;
+    };
+    for (const answer of [
+      bytes, // the unsigned order back
+      undefined as unknown as Uint8Array, // nothing
+      edited((b) => b.fill(0, first, first + 64)), // the user's signature empty
+      edited((b) => void (b[50] ^= 1)), // another fee payer
+      edited((b) => void (b[1] = 2)), // other signers
+      edited((b) => void (b[0] = 0x80)), // not version 1
+    ]) {
+      const handlers = solanaHandlers({ connection: connection as never, wallet, VersionedTransaction, signRawTransaction: vi.fn(async () => answer) });
+      await expect(handlers.signSolanaTransaction!(pair.unsigned)).rejects.toThrow(/didn't sign this transaction as the swap's wallet. Nothing was sent/);
+    }
+  });
+
+  it("refuses before the wallet sees it without a raw signer, and refuses to broadcast one", async () => {
+    const handlers = solanaHandlers({ connection: connection as never, wallet, VersionedTransaction });
+    await expect(handlers.signSolanaTransaction!(order)).rejects.toThrow(/version 1 .*signRawTransaction.*Nothing was sent/);
+    const withRaw = solanaHandlers({ connection: connection as never, wallet, VersionedTransaction, signRawTransaction: vi.fn() });
+    await expect(withRaw.sendSolanaTransaction!(order)).rejects.toThrow(/posted back to RAVN, never broadcast/);
+    expect(wallet.signTransaction).not.toHaveBeenCalled();
+    expect(connection.sendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  const standard = (name: string, versions?: unknown[]) => {
+    const signTransaction = vi.fn(async (input: { account: unknown; transaction: Uint8Array; chain?: string }) => [{ signedTransaction: input.transaction.slice().reverse() }]);
+    return {
+      name,
+      accounts: [{ address: "A1" }, { address: "B2" }],
+      features: { "solana:signTransaction": { signTransaction, ...(versions ? { supportedTransactionVersions: versions } : {}) } },
+      signTransaction,
+    };
+  };
+
+  it("walletStandardRawSigner: solana:signTransaction on the bytes, for the connected account, on mainnet", async () => {
+    const w = standard("Phantom");
+    const out = await walletStandardRawSigner(w, "B2")(bytes);
+    expect(w.signTransaction).toHaveBeenCalledWith({ account: { address: "B2" }, transaction: bytes, chain: "solana:mainnet" });
+    expect([...out]).toEqual([...bytes].reverse());
+    await expect(walletStandardRawSigner(w, "nobody")(bytes)).rejects.toThrow(/no connected account.*nothing was sent/);
+    await expect(walletStandardRawSigner({ name: "x", accounts: [{ address: "A1" }], features: {} })(bytes)).rejects.toThrow(/can't sign a transaction's bytes/);
+  });
+
+  it("signsSolanaV1: the wallets a real swap proved, or with anyWallet any wallet that signs transactions", () => {
+    expect(signsSolanaV1(standard("Solflare"))).toBe(true);
+    expect(signsSolanaV1(standard("Phantom", ["legacy", 0]))).toBe(true);
+    expect(signsSolanaV1(standard("Backpack"))).toBe(false);
+    // Wallets declare only legacy and version 0 (the standard has no version 1): anyWallet can't read more from that.
+    expect(signsSolanaV1(standard("Solflare", ["legacy", 0]), { anyWallet: true })).toBe(true);
+    expect(signsSolanaV1(standard("Backpack", ["legacy", 0]), { anyWallet: true })).toBe(true);
+    expect(signsSolanaV1({ name: "Phantom", accounts: [], features: {} })).toBe(false);
+    expect(signsSolanaV1({ name: "Backpack", accounts: [], features: {} }, { anyWallet: true })).toBe(false);
+    expect(signsSolanaV1(null)).toBe(false);
+  });
 });

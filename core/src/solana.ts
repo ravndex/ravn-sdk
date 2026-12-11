@@ -8,7 +8,7 @@
 import type { Connection, SignatureStatus, VersionedTransaction } from "@solana/web3.js";
 import { SentUnclearError } from "./execute-and-track";
 import type { ExecuteAndTrackHandlers } from "./execute-and-track";
-import { base58 } from "./guard-solana";
+import { base58, isSolanaV1 } from "./guard-solana";
 
 /** The parts of a @solana/web3.js Connection these handlers use. */
 export type SolanaConnection = Pick<Connection, "simulateTransaction" | "sendRawTransaction" | "getSignatureStatuses" | "isBlockhashValid">;
@@ -20,6 +20,67 @@ export interface SolanaHandlersOptions {
   wallet: { signTransaction?(transaction: VersionedTransaction): Promise<VersionedTransaction> };
   /** `VersionedTransaction` from your app's own @solana/web3.js. */
   VersionedTransaction: { deserialize(serialized: Uint8Array): VersionedTransaction };
+  /**
+   * Signs a transaction's bytes exactly as given and returns the wallet's: needed for a version-1 transaction
+   * (Sunrise's stock orders, quoted with signSolanaV1), which web3.js 1.x can't re-encode, so `wallet` can't sign
+   * one. walletStandardRawSigner makes one from a Wallet Standard wallet. Without it such an order is refused
+   * before the wallet sees it.
+   */
+  signRawTransaction?(transaction: Uint8Array): Promise<Uint8Array>;
+}
+
+/**
+ * A Wallet Standard wallet (@wallet-standard/base's Wallet, as wallet-adapter's StandardWalletAdapter holds it in
+ * `adapter.wallet`), read structurally: the SDK depends on nothing of the wallet's.
+ */
+export interface StandardSolanaWallet {
+  readonly name: string;
+  readonly accounts: readonly { readonly address: string }[];
+  readonly features: Readonly<Record<string, unknown>>;
+}
+
+type StandardSignFeature = {
+  signTransaction(...inputs: { account: unknown; transaction: Uint8Array; chain?: string }[]): Promise<readonly { signedTransaction: Uint8Array }[]>;
+  supportedTransactionVersions?: readonly unknown[];
+};
+const standardSign = (wallet: StandardSolanaWallet | null | undefined): StandardSignFeature | undefined => {
+  const feature = wallet?.features["solana:signTransaction"] as StandardSignFeature | undefined;
+  return typeof feature?.signTransaction === "function" ? feature : undefined;
+};
+
+/**
+ * Wallets a real swap proved sign Sunrise's orders as RAVN built them (2026-12): Solflare (it appends its Lighthouse
+ * checks, which RAVN accepts) and Phantom (it adds nothing). Another wallet may add steps of its own that RAVN's check
+ * refuses once the user has signed: nothing is sent then, but the user signed for nothing.
+ */
+const PROVEN_V1_WALLETS = new Set(["Solflare", "Phantom"]);
+
+/**
+ * Whether `wallet` signs a version-1 transaction's raw bytes as RAVN's check accepts them: set getQuote's signSolanaV1
+ * from it, for the connected wallet. By default a wallet a real swap proved (Solflare, Phantom); `anyWallet` adds any
+ * other Wallet Standard wallet that signs transactions. Wallets declare only legacy and version 0 (the standard has no
+ * version 1), so that can't be read from the wallet: whether one signs these as RAVN accepts is known only by trying.
+ */
+export function signsSolanaV1(wallet: StandardSolanaWallet | null | undefined, options: { anyWallet?: boolean } = {}): boolean {
+  if (!standardSign(wallet)) return false;
+  return PROVEN_V1_WALLETS.has(wallet!.name) || options.anyWallet === true;
+}
+
+/**
+ * solanaHandlers' signRawTransaction from a Wallet Standard wallet: `solana:signTransaction` on the bytes as given, for
+ * the account at `address` (the connected one, e.g. wallet-adapter's publicKey; the wallet's first by default), on
+ * mainnet. The wallet's signed bytes come back untouched.
+ */
+export function walletStandardRawSigner(wallet: StandardSolanaWallet, address?: string, chain = "solana:mainnet"): (transaction: Uint8Array) => Promise<Uint8Array> {
+  return async (transaction) => {
+    const feature = standardSign(wallet);
+    if (!feature) throw new Error("This wallet can't sign a transaction's bytes, so nothing was sent");
+    const account = address ? wallet.accounts.find((a) => a.address === address) : wallet.accounts[0];
+    if (!account) throw new Error("The wallet has no connected account to sign with, so nothing was sent");
+    const [out] = await feature.signTransaction({ account, transaction, chain });
+    if (!out?.signedTransaction) throw new Error("The wallet returned no signed transaction, so nothing was sent");
+    return out.signedTransaction;
+  };
 }
 
 // web3.js's SendTransactionError: the node answered with an error (its `transactionMessage`; "failed
@@ -133,7 +194,7 @@ export async function confirmSolanaBroadcast(
  * provably expired rejects (nothing moved); one it lost track of rejects with SentUnclearError
  * carrying the signature, which executeAndTrack keeps.
  */
-export function solanaHandlers({ connection, wallet, VersionedTransaction }: SolanaHandlersOptions): Pick<ExecuteAndTrackHandlers, "signSolanaTransaction" | "sendSolanaTransaction"> {
+export function solanaHandlers({ connection, wallet, VersionedTransaction, signRawTransaction }: SolanaHandlersOptions): Pick<ExecuteAndTrackHandlers, "signSolanaTransaction" | "sendSolanaTransaction"> {
   const sign = async (serialized: string) => {
     if (!wallet.signTransaction) throw new Error("This Solana wallet can't sign transactions, so nothing was sent");
     const tx = VersionedTransaction.deserialize(fromBase64(serialized));
@@ -142,9 +203,40 @@ export function solanaHandlers({ connection, wallet, VersionedTransaction }: Sol
   };
   return {
     async signSolanaTransaction(serialized) {
+      const bytes = fromBase64(serialized);
+      if (isSolanaV1(bytes)) {
+        // A version-1 transaction (Sunrise's stock order) RAVN posts on: signed as raw bytes, never through web3.js,
+        // which can't re-encode it. Not simulated here: web3.js can't send it to the node either, and RAVN's server
+        // simulated it when it built it.
+        if (!signRawTransaction) {
+          throw new Error("This Solana transaction is version 1 (a Sunrise stock order): sign it with solanaHandlers' signRawTransaction (walletStandardRawSigner). Nothing was sent");
+        }
+        const signed = await signRawTransaction(bytes);
+        // Wallets may add steps of their own (Solflare appends its Lighthouse checks, which RAVN accepts), so the answer
+        // can be longer. Still version 1, with the same signers and the same fee payer (the user: the first key, bytes
+        // 42–73), and that signer's signature, the first one after the message, filled in. Otherwise the wallet signed
+        // something else, or as another account.
+        const refused = () => new Error("The wallet didn't sign this transaction as the swap's wallet. Nothing was sent");
+        if (!(signed instanceof Uint8Array)) throw refused();
+        const signers = bytes[1];
+        const first = signed.length - 64 * signers;
+        const payer = (b: Uint8Array) => b.subarray(42, 74).join();
+        if (
+          !isSolanaV1(signed) ||
+          signers === 0 ||
+          signed[1] !== signers ||
+          first < 74 ||
+          payer(signed) !== payer(bytes) ||
+          signed.subarray(first, first + 64).every((b) => b === 0)
+        ) {
+          throw refused();
+        }
+        return toBase64(signed);
+      }
       return toBase64((await sign(serialized)).serialize());
     },
     async sendSolanaTransaction(serialized) {
+      if (isSolanaV1(fromBase64(serialized))) throw new Error("A version-1 Solana transaction is posted back to RAVN, never broadcast. Nothing was sent");
       const signed = await sign(serialized);
       const signature = base58(signed.signatures[0]);
       try {

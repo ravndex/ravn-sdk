@@ -3,6 +3,37 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.49
+
+Sunrise's stock orders for integrators: USDC into Backpack's tokenized stocks on Solana, with your fee. Quote with
+`broadcastViaRavn` and `signSolanaV1`; the order comes back as a TRANSACTION with `submit`, which executeAndTrack signs
+and posts to RAVN (it is never broadcast). RAVN's API offers these to 0.4.43 and later; this release adds the signer
+web3.js can't be (an order is a version-1 transaction, which web3.js 1.x can't re-encode) and reads the order itself.
+
+### Added
+
+- `signSolanaV1` on getQuote's params.
+- From `@ravnexchange/sdk/solana`:
+  - `solanaHandlers({ …, signRawTransaction })` signs a version-1 transaction's raw bytes and returns the wallet's
+    untouched. Without `signRawTransaction` it refuses one before the wallet sees it; it never broadcasts one.
+  - `walletStandardRawSigner(wallet, address)` makes that signer from a Wallet Standard wallet
+    (`solana:signTransaction`; wallet-adapter's `adapter.wallet`), for the connected account, on mainnet.
+  - `signsSolanaV1(wallet)` tells whether the connected wallet signs these orders as RAVN accepts them: a wallet a real
+    swap proved (Solflare, Phantom), or with `{ anyWallet: true }` any Wallet Standard wallet that signs transactions
+    (wallets can't declare version 1, so only trying tells). Set `signSolanaV1` from it.
+  - The wallet's answer to a version-1 transaction must still be version 1, with the same signers and fee payer (the
+    user) and the user's signature filled in, or it's refused. It may be longer: a wallet may append checks of its own.
+
+### Changed
+
+- The check (`checkExecution`) reads Sunrise's order instead of only allowing its program by name: a buy, by and for
+  the user, from the user's own account for the token being swapped into the user's own account for the stock, the
+  amount it takes counted toward the swap's, and any integrator fee it names paid only to RAVN's fee wallet and its
+  accounts, within the fee (at most 1% of the amount: the fee is Sunrise's own, so the execution states none). Every
+  byte of the order whose meaning isn't known is held to the value every order has had, and Sunrise's only other call
+  allowed is a solver's fill. An order breaking any of these is refused, read alone, before any simulation.
+- The OpenAPI spec and its types are synced with RAVN's API of 2026-12-11 (`signSolanaV1`, the `kamino` venue).
+
 ## @ravnexchange/sdk 0.4.48
 
 Kamino Earn deposits from any Solana token: Jupiter swaps the input into the vault's token, then it goes into the vault,

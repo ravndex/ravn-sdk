@@ -329,8 +329,9 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     await refuses(f, /more SOL than the swap and its account rent/);
   });
 
-  it("catches what reading the transaction can't: a Sunrise order taking more USDC than the swap (version 1)", async () => {
-    // Sunrise's open instruction moves the user's 100 USDC into the order; read alone, this passes for 99.999999.
+  it("refuses a Sunrise order taking more USDC than the swap (version 1), read and simulated", async () => {
+    // Sunrise's open instruction moves the user's 100 USDC into the order. Since 0.4.49 the check reads the amount the
+    // order states, so reading alone already refuses 99.999999; the simulation shows the same.
     for (const name of ["usdc->nvda sunrise (v1, filled in it)", "usdc->nvda sunrise (v1, the order alone)"]) {
       const f = fixture(name);
       f.intent.inputAmount = (BigInt(f.intent.inputAmount) - 1n).toString();
