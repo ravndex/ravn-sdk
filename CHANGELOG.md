@@ -3,6 +3,20 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.50
+
+Sunrise's stock sells: a tokenized stock into USDC on Solana, racing the other venues. RAVN's API offers them to this
+version and later (and to callers without the JS SDK that opt in); 0.4.43 to 0.4.49 refuse a sell's order, so RAVN
+offers them only Sunrise's buys.
+
+### Changed
+
+- The check (`checkExecution`) reads a Sunrise sell too: by and for the user, of the token being swapped from the user's
+  own account for it, paid into the user's own account for the token the order names. The order holds the stock's
+  display-scaled amount; the most it can take is that over the low end of the multiplier band it names, counted toward
+  the swap's amount. A sell names no fee (an integrator's is the solver's own transfer out of what it pays). Its solver's
+  fill (a call of its own) is allowed only after a sell. Every byte whose meaning isn't known is held, as for a buy.
+
 ## @ravnexchange/sdk 0.4.49
 
 Sunrise's stock orders for integrators: USDC into Backpack's tokenized stocks on Solana, with your fee. Quote with

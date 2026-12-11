@@ -11,9 +11,9 @@ import { KAMINO_VAULTS, RAVN_FEE_WALLETS, SOLANA_PROGRAMS } from "./guard-contra
  * Not read: what an instruction of a venue's own program (Jupiter, Relay, Mayan, 0x, OKX) moves. The
  * user signs for every token account they own, so such an instruction could move any of them; only
  * simulating the transaction shows what it does (checkSolanaSimulation). Those programs are allowed by name.
- * Sunrise's order is read: a buy for the user, out of and into the user's own accounts, its amount counted toward the
- * swap's, any fee it names paid only to RAVN within the fee, laid out as every order has been. Its only other call
- * allowed is a solver's fill.
+ * Sunrise's order is read: a buy or a sell for the user, out of and into the user's own accounts, its amount counted
+ * toward the swap's, any fee a buy names paid only to RAVN within the fee, laid out as every order has been. Its only
+ * other call allowed is a solver's fill (a sell's own after a sell).
  * Kamino's vault calls are read: each into a vault RAVN lists, taking at most its stated amount, from the user's own
  * account for the input token; or a deposit of the vault's token that Jupiter's swap just before it is sure to pay in
  * (any token into a vault), its swap's amount then counted from the user's own account for the input token.
@@ -60,6 +60,8 @@ export function checkSolanaTransaction(
   const paidTo: Record<string, bigint> = { deposit: 0n, fee: 0n };
   // A Jupiter swap that could pay a Kamino deposit (jupiterRoute), while it's the latest venue call.
   let swap: ReturnType<typeof jupiterRoute>;
+  // A Sunrise sell was opened: its solver's fill may follow.
+  let sunriseSell = false;
 
   for (const ix of msg.instructions) {
     const program = ix.program;
@@ -173,6 +175,41 @@ export function checkSolanaTransaction(
       continue;
     }
 
+    if (program === SUNRISE_PROGRAM && anchorId(data) === SUNRISE_OPEN_ORDER && data.length === 66 && data[8] === 1) {
+      // Sunrise's stock sell opens an order the user's stock goes into; its solver fills it in the same transaction,
+      // paying USDC. Read: a sell (byte 8: 1), by and for the user (accounts 1 and 9), of the token being swapped (2),
+      // taken from the user's own account for it (10) and paid into the user's own account for the token the order
+      // names (3, 11). The order holds the stock's display-scaled amount (bytes 9–16): the most it can take is that over
+      // the low end of the multiplier band it names (bytes 41 and 49), counted toward the swap's. A sell names no fee
+      // (byte 58: 0): an integrator's is the solver's own transfer out of what it pays, never the user's. Every other
+      // byte is held to the value every order has had, as for a buy.
+      if (
+        u64(data, 17) !== 1n ||
+        u64(data, 33) !== 1n ||
+        data[57] !== 1 ||
+        data.subarray(58).some((b) => b !== 0)
+      ) {
+        fail("The Solana transaction's Sunrise order isn't a sell laid out as RAVN's swaps make it");
+      }
+      if (acct(1) !== user || acct(9) !== user) fail("The Solana transaction's Sunrise order is for someone other than the user");
+      if (acct(2) !== ctx.inputToken || !owns(user, acct(10), ctx.inputToken)) {
+        fail("The Solana transaction's Sunrise order sells from an account other than the user's own for the token being swapped", { from: acct(10) });
+      }
+      const paidIn = acct(3);
+      if (paidIn === undefined || !owns(user, acct(11), paidIn)) fail("The Solana transaction's Sunrise order pays an account other than the user's own", { to: acct(11) });
+      const view = new DataView(data.buffer, data.byteOffset, data.length);
+      const low = view.getFloat64(41, true);
+      const high = view.getFloat64(49, true);
+      const scaled = u64(data, 9);
+      if (!(low > 0 && high >= low && high < 1_000) || scaled > BigInt(Number.MAX_SAFE_INTEGER)) {
+        fail("The Solana transaction's Sunrise order isn't a sell laid out as RAVN's swaps make it");
+      }
+      tokenOut += BigInt(Math.ceil(Number(scaled) / low));
+      sunriseSell = true;
+      swap = undefined;
+      continue;
+    }
+
     if (program === SUNRISE_PROGRAM && anchorId(data) === SUNRISE_OPEN_ORDER) {
       // Sunrise's stock buy opens an order the user's USDC goes into; a solver fills it with the stock, in the same
       // transaction or a later one. Read: a buy (byte 8: 0), by and for the user (accounts 1 and 9), spending the token
@@ -207,8 +244,14 @@ export function checkSolanaTransaction(
       swap = undefined;
       continue;
     }
-    // Sunrise's only other call in RAVN's swaps: a solver's fill, which the user doesn't fund.
-    if (program === SUNRISE_PROGRAM && anchorId(data) !== SUNRISE_FILL_ORDER) fail("The Solana transaction makes a Sunrise call RAVN's swaps never make");
+    // Sunrise's only other call in RAVN's swaps: a solver's fill, which the user doesn't fund (a sell's has no arguments).
+    if (
+      program === SUNRISE_PROGRAM &&
+      anchorId(data) !== SUNRISE_FILL_ORDER &&
+      !(sunriseSell && data.length === 8 && anchorId(data) === SUNRISE_SELL_FILL)
+    ) {
+      fail("The Solana transaction makes a Sunrise call RAVN's swaps never make");
+    }
 
     // Any other venue call between the swap and the deposit (all of them unread) clears it.
     swap = program === JUPITER_PROGRAM ? jupiterRoute(acct, data) : undefined;
@@ -567,10 +610,11 @@ const JUPITER_PROGRAM = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const JUPITER_ROUTE_V2 = "bb64facc31c4af14";
 const JUPITER_SHARED_ROUTE_V2 = "d19853937cfed8e9";
 
-/** Sunrise's rfq program and its two calls in RAVN's swaps: open a buy order (read: checkSolanaTransaction) and a solver's fill. */
+/** Sunrise's rfq program and its calls in RAVN's swaps: open an order (read: checkSolanaTransaction), a solver's fill of a buy and of a sell. */
 const SUNRISE_PROGRAM = "HqJ8ToyS6dqZiaMX51CTm1H6tzi6aVJ7DE4ERnGXzQHG";
 const SUNRISE_OPEN_ORDER = "4e2f3af51cf314c6";
 const SUNRISE_FILL_ORDER = "c74b66f729eec29a";
+const SUNRISE_SELL_FILL = "e8a2402f21eb4612";
 const anchorId = (data: Uint8Array) => Array.from(data.subarray(0, 8), (x) => x.toString(16).padStart(2, "0")).join("");
 
 /** Whether `account` is `owner`'s own associated account for `mint` (either token program). */
