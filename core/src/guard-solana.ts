@@ -102,13 +102,18 @@ export function checkSolanaTransaction(
         if (authority !== user) continue;
         const source = acct(0);
         const mint = kind === 12 ? acct(1) : undefined;
+        const dest = acct(kind === 3 ? 1 : 2);
+        // RAVN's guard after a Kamino withdraw: the user's own account for a listed vault's token, sent to itself. It moves
+        // nothing (the token program checks the balance first, so it fails if the withdraw paid short), so it counts for nothing.
+        if (kind === 12 && source !== undefined && source === dest && [...KAMINO_VAULTS.values()].some((v) => source === associatedTokenAddress(user, v.token, program) && (mint === undefined || mint === v.token))) {
+          continue;
+        }
         // A mint loaded from a lookup table is unknown: then the source must be the user's own
         // account for the input token (the token program refuses a mint that doesn't match it).
         const isInput =
           mint !== undefined ? mint === ctx.inputToken : source !== undefined && source === associatedTokenAddress(user, ctx.inputToken, program);
         if (!isInput) fail("The Solana transaction moves a token other than the one being swapped", { mint, source });
         const moved = u64(data, 1);
-        const dest = acct(kind === 3 ? 1 : 2);
         tokenOut += moved;
         if (dest !== undefined && ravn.has(dest)) toRavn += moved;
         if (strict) {

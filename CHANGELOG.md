@@ -16,8 +16,9 @@ second out of a USDC vault in the simulation.
   pays the user's own wrapped-SOL account, and the deposit takes no more than the swap's floor.
 - With `guard.solanaRpcUrl`, Jupiter's swap right after a Kamino withdraw may sell what the withdraw paid into the
   account it sells from, up to the swap's own amount. Nothing the user held before.
-- Its limit: Kamino states no least payout. If the vault pays less when the transaction lands than in the simulation,
-  the swap's fixed amount takes the rest from what the user already held of that token.
+- RAVN's guard between the two: the user's own account for a listed vault's token sent to itself (TransferChecked). It
+  moves nothing and counts for nothing. RAVN sets it to what the account held plus what the swap sells, so the
+  transaction fails if the withdraw pays short (Kamino states no least payout).
 
 ## @ravnexchange/sdk 0.4.50
 
