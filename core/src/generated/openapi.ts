@@ -110,6 +110,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/btc/speed-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A faster copy of a stuck Bitcoin deposit, for the sender's wallet to sign
+         * @description For a Bitcoin deposit stuck unconfirmed, from a wallet with no Speed up of its own: a PSBT spending the same coins, with every output unchanged and in order except the sender's change, which pays the higher fee. Sign every input with the same wallet and broadcast it: it replaces the stuck transaction (only one of the two can confirm), and the deposit address still receives exactly its amount. Refused when the transaction has confirmed, doesn't signal replace-by-fee, has an output already spent (a CPFP child), spends more than one address or another kind than bc1q…/bc1p…, has no single change output back to the sender, or that change can't pay the higher fee and stay above dust.
+         */
+        post: operations["btcSpeedUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens/resolve": {
         parameters: {
             query?: never;
@@ -543,7 +563,7 @@ export interface components {
                 amount: string;
                 chainId?: number;
                 expiresAt?: string;
-                /** @description Bitcoin, from a native SegWit (bc1q…) `userAddress`: the deposit (and your fee, when there is one) as a ready-to-sign PSBT, base64. Absent when it can't be built: pay `amount` to `address`, and `fee` as a second output of the same transaction, yourself. */
+                /** @description Bitcoin, from a native SegWit (bc1q…) `userAddress`: the deposit (and your fee, when there is one) as a ready-to-sign PSBT, base64, that signals replace-by-fee so the wallet can bump its fee. Absent when it can't be built: pay `amount` to `address`, and `fee` as a second output of the same transaction, yourself. */
                 psbt?: string;
                 /** @description Solana, when the deposit carries your fee: the deposit and the fee as one unsigned transaction, base64. Sign and send it within a minute. Past that, call /v1/execute again with a new Idempotency-Key and send only to the new deposit. */
                 transaction?: string;
@@ -832,6 +852,15 @@ export interface operations {
             };
             /** @description Rate limited */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description VENUE_RATE_LIMITED: no route quoted, and a venue RAVN asked was rate-limiting RAVN, so it may have had one (whatever the other venues said); or UNAVAILABLE: RAVN can't check right now that your `call`'s target is the contract it reviewed. Retry the same request after `error.details.retryAfterSec`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1231,6 +1260,90 @@ export interface operations {
             };
             /** @description Hinkal couldn't be reached or answer; retry */
             "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    btcSpeedUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The stuck transaction: unconfirmed, signalling replace-by-fee (as deposit.psbt does), sent from one bc1q… or bc1p… address with change back to it */
+                    txid: string;
+                    /** @description The new rate. Omit for mempool.space's next-block rate; it must be above what the stuck transaction pays */
+                    feeRateSatsPerVb?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The replacement, ready to sign */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data?: {
+                            /** @description The replacement as an unsigned PSBT, base64. */
+                            psbtBase64: string;
+                            /** @description The replacement's id: signing doesn't change it. */
+                            txid: string;
+                            /** @description The stuck transaction it replaces. */
+                            replacesTxid: string;
+                            /** @description The sender: every input is theirs. */
+                            address: string;
+                            feeRateSatsPerVb: number;
+                            /** @description The replacement's network fee, in satoshis. */
+                            feeSats: string;
+                            /** @description What the stuck transaction pays. */
+                            previousFeeSats: string;
+                            /** @description What comes back to the sender, after the higher fee. */
+                            changeSats: string;
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            /** @description Invalid request, or a transaction this can't safely replace: `message` says why */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description x-api-key present but invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description mempool.space doesn't know the transaction: never sent, or already replaced */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description mempool.space couldn't be read; retry */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1641,6 +1754,15 @@ export interface operations {
             };
             /** @description No liquidity for this pair/amount. `error.details` carries { routeType, eligibleVenues, excludedVenues }. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description VENUE_RATE_LIMITED: no route quoted, and a venue RAVN asked was rate-limiting RAVN, so it may have had one (whatever the other venues said). Not charged. Retry after `error.details.retryAfterSec`, with a new payment. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
