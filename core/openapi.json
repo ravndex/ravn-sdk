@@ -370,6 +370,10 @@
             "$ref": "#/components/schemas/DestinationCallDTO",
             "description": "A `call` quote's final calls on the output chain and its refund terms; not on a preview."
           },
+          "relayOrder": {
+            "$ref": "#/components/schemas/RelayOrderDTO",
+            "description": "Relay's order this swap's Solana deposit pays, where RAVN could check it; not on a preview."
+          },
           "alternatives": {
             "type": "array",
             "items": {
@@ -414,6 +418,10 @@
           "destinationCall": {
             "$ref": "#/components/schemas/DestinationCallDTO",
             "description": "A `call` quote's final calls on the output chain and its refund terms; not on a preview."
+          },
+          "relayOrder": {
+            "$ref": "#/components/schemas/RelayOrderDTO",
+            "description": "Relay's order this swap's Solana deposit pays, where RAVN could check it; not on a preview."
           },
           "pickable": {
             "type": "boolean",
@@ -702,6 +710,10 @@
               "destinationCall": {
                 "$ref": "#/components/schemas/DestinationCallDTO",
                 "description": "A `call`'s final calls and refund terms, as this execution runs them (see QuoteDTO.destinationCall)."
+              },
+              "relayOrder": {
+                "$ref": "#/components/schemas/RelayOrderDTO",
+                "description": "Relay's order the returned Solana transaction pays (see QuoteDTO.relayOrder): check this one, not the quote's."
               },
               "sandbox": {
                 "type": "boolean",
@@ -1303,6 +1315,24 @@
         ],
         "additionalProperties": false,
         "description": "How a `call` route ends on the output chain, exactly as RAVN read it in the venue's signed order (Relay) or deposit message (Across) before quoting; absent where RAVN couldn't read its calls and refunds. On RAVN's two-step route from Bitcoin or Solana, /v1/execute's copy is the one its deposit runs. Not on a preview (`executable: false`)."
+      },
+      "RelayOrderDTO": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "id",
+          "data"
+        ],
+        "additionalProperties": false,
+        "description": "Relay's signed order that this swap's Solana deposit pays: on Relay's direct route from a Solana wallet to another chain, without `call` (a call's is destinationCall.relayOrder). `id` is its EIP-712 struct hash (Relay's getOrderId), which the deposit instruction to Relay's depository (99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2) carries after the amount it pays (u64, little-endian); `data` is the order. Present only once RAVN has checked the deposit names it and it pays your recipient at least slippage.guaranteedMin, for that amount, refunding only your refundAddress, else the paying wallet (or the recipient on the output chain). Absent on a preview and where Relay swaps on Solana before depositing. On /v1/execute, the order the returned transaction pays, which can differ from the quote's: check that one. Where RAVN adds your fee as a transfer of its own in that transaction, the order's input is input.amount less fee.amount."
       },
       "NormalizedStatus": {
         "type": "string",

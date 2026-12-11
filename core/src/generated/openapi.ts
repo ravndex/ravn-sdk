@@ -354,6 +354,8 @@ export interface components {
             hops?: components["schemas"]["VenueDTO"][];
             /** @description A `call` quote's final calls on the output chain and its refund terms; not on a preview. */
             destinationCall?: components["schemas"]["DestinationCallDTO"];
+            /** @description Relay's order this swap's Solana deposit pays, where RAVN could check it; not on a preview. */
+            relayOrder?: components["schemas"]["RelayOrderDTO"];
             /** @description Every other usable route, best first. Each has its own `quoteToken`: execute it to take that route. Choose only among `pickable` ones. */
             alternatives: components["schemas"]["AlternativeQuoteDTO"][];
         };
@@ -364,6 +366,8 @@ export interface components {
             quoteToken: string;
             /** @description A `call` quote's final calls on the output chain and its refund terms; not on a preview. */
             destinationCall?: components["schemas"]["DestinationCallDTO"];
+            /** @description Relay's order this swap's Solana deposit pays, where RAVN could check it; not on a preview. */
+            relayOrder?: components["schemas"]["RelayOrderDTO"];
             /** @description Whether RAVN could have picked this route: `false` for a preview-only price, or for a route with no minimum quoting more than 1% above every route that holds one. To pick a route yourself, choose among `pickable` ones on `expectedOutputAmount` (on a call with `exactAmount`, on `inputAmount`). */
             pickable: boolean;
             /** @description What the user sends on this route, in the input token's base units: the request's `inputAmount`, or less on a `call` with `exactAmount`, where each route asks only what it needs (every route delivers the same there: compare routes on this). */
@@ -450,6 +454,8 @@ export interface components {
             executionType: "TRANSACTION";
             /** @description A `call`'s final calls and refund terms, as this execution runs them (see QuoteDTO.destinationCall). */
             destinationCall?: components["schemas"]["DestinationCallDTO"];
+            /** @description Relay's order the returned Solana transaction pays (see QuoteDTO.relayOrder): check this one, not the quote's. */
+            relayOrder?: components["schemas"]["RelayOrderDTO"];
             /**
              * @description True when the quote was requested with `sandbox: true`: a test, never send it.
              * @constant
@@ -657,6 +663,13 @@ export interface components {
                 token: string;
                 address: string;
             }[];
+        };
+        /** @description Relay's signed order that this swap's Solana deposit pays: on Relay's direct route from a Solana wallet to another chain, without `call` (a call's is destinationCall.relayOrder). `id` is its EIP-712 struct hash (Relay's getOrderId), which the deposit instruction to Relay's depository (99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2) carries after the amount it pays (u64, little-endian); `data` is the order. Present only once RAVN has checked the deposit names it and it pays your recipient at least slippage.guaranteedMin, for that amount, refunding only your refundAddress, else the paying wallet (or the recipient on the output chain). Absent on a preview and where Relay swaps on Solana before depositing. On /v1/execute, the order the returned transaction pays, which can differ from the quote's: check that one. Where RAVN adds your fee as a transfer of its own in that transaction, the order's input is input.amount less fee.amount. */
+        RelayOrderDTO: {
+            id: string;
+            data: {
+                [key: string]: unknown;
+            };
         };
         /** @enum {string} */
         NormalizedStatus: "pending" | "processing" | "expired" | "success" | "refunded" | "failed" | "not_found" | "unknown";
