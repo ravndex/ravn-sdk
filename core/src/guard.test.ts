@@ -2727,4 +2727,22 @@ describe("checkExecution: Sunrise's order read (integrator fee, amount, the user
     stx.serialized = sb.toString("base64");
     refuses(s.execution, s.intent, /makes a Sunrise call RAVN's swaps never make/);
   });
+
+  it("refuses a sell's fill naming an account its order doesn't, and a band too small to bound what's taken", () => {
+    // The fill's 26 accounts sit just before its id; its 13th is the user's USDC account (the open's 11th). Swapped for
+    // a key the open doesn't name (nor Sunrise's or Memo's program: the fill's 18th and 24th).
+    const f = editOpen(SELL_FEE, (b, at) => {
+      const fill = b.indexOf(SELL_FILL) - 26;
+      const opened = new Set(b.subarray(at.accounts, at.accounts + 23));
+      const known = [...opened, b[fill + 18], b[fill + 24]];
+      const other = [...Array(Math.max(...known)).keys()].find((k) => !known.includes(k));
+      expect(b[fill + 13]).toBe(b[at.accounts + 11]);
+      expect(other).toBeDefined();
+      b[fill + 13] = other!;
+    });
+    refuses(f.execution, f.intent, /Sunrise fill names an account its order doesn't/);
+    // The band's low end the smallest double: the scaled amount over it isn't a number of units.
+    const tiny = editOpen(SELL, (b, at) => void b.writeDoubleLE(5e-324, at.data + 41));
+    refuses(tiny.execution, tiny.intent, /isn't a sell laid out as RAVN's swaps make it/);
+  });
 });

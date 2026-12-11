@@ -15,7 +15,7 @@ offers them only Sunrise's buys.
   own account for it, paid into the user's own account for the token the order names. The order holds the stock's
   display-scaled amount; the most it can take is that over the low end of the multiplier band it names, counted toward
   the swap's amount. A sell names no fee (an integrator's is the solver's own transfer out of what it pays). Its solver's
-  fill (a call of its own) is allowed only after a sell. Every byte whose meaning isn't known is held, as for a buy.
+  fill (a call of its own) is allowed only after a sell, naming only the order's accounts. Every byte whose meaning isn't known is held, as for a buy.
 
 ## @ravnexchange/sdk 0.4.49
 

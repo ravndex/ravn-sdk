@@ -60,8 +60,8 @@ export function checkSolanaTransaction(
   const paidTo: Record<string, bigint> = { deposit: 0n, fee: 0n };
   // A Jupiter swap that could pay a Kamino deposit (jupiterRoute), while it's the latest venue call.
   let swap: ReturnType<typeof jupiterRoute>;
-  // A Sunrise sell was opened: its solver's fill may follow.
-  let sunriseSell = false;
+  // A Sunrise sell was opened (its accounts): its solver's fill may follow, naming no others.
+  let sunriseSell: Set<string> | undefined;
 
   for (const ix of msg.instructions) {
     const program = ix.program;
@@ -201,11 +201,12 @@ export function checkSolanaTransaction(
       const low = view.getFloat64(41, true);
       const high = view.getFloat64(49, true);
       const scaled = u64(data, 9);
-      if (!(low > 0 && high >= low && high < 1_000) || scaled > BigInt(Number.MAX_SAFE_INTEGER)) {
+      const most = Math.ceil(Number(scaled) / low);
+      if (!(low > 0 && high >= low && high < 1_000) || scaled > BigInt(Number.MAX_SAFE_INTEGER) || !Number.isSafeInteger(most)) {
         fail("The Solana transaction's Sunrise order isn't a sell laid out as RAVN's swaps make it");
       }
-      tokenOut += BigInt(Math.ceil(Number(scaled) / low));
-      sunriseSell = true;
+      tokenOut += BigInt(most);
+      sunriseSell = new Set(ix.accounts.filter((a): a is string => a !== undefined));
       swap = undefined;
       continue;
     }
@@ -251,6 +252,15 @@ export function checkSolanaTransaction(
       !(sunriseSell && data.length === 8 && anchorId(data) === SUNRISE_SELL_FILL)
     ) {
       fail("The Solana transaction makes a Sunrise call RAVN's swaps never make");
+    }
+    // A sell's fill names only its order's accounts (the user's own among them) and Sunrise's or Memo's program, as
+    // every sell has: no other account of the user's, who signs the whole transaction, for it to touch.
+    if (
+      program === SUNRISE_PROGRAM &&
+      anchorId(data) === SUNRISE_SELL_FILL &&
+      ix.accounts.some((a) => a === undefined || (!sunriseSell?.has(a) && a !== SUNRISE_PROGRAM && a !== MEMO_PROGRAM))
+    ) {
+      fail("The Solana transaction's Sunrise fill names an account its order doesn't");
     }
 
     // Any other venue call between the swap and the deposit (all of them unread) clears it.
