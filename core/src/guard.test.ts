@@ -2599,9 +2599,10 @@ describe("checkExecution: Sunrise's order read (integrator fee, amount, the user
     refuses(f.execution, { ...f.intent, inputAmount: "1999999" }, /more of the token than the swap's amount/);
   });
 
-  it("refuses a sell, and an order spending from or paying into accounts not the user's own", () => {
-    const sell = editOpen(FEE, (b, at) => void (b[at.data + 8] = 1));
-    refuses(sell.execution, sell.intent, /Sunrise order isn't a buy/);
+  it("refuses a buy turned into a sell, and an order spending from or paying into accounts not the user's own", () => {
+    // Read as a sell (the no-fee buy: a sell names none), it sells the stock it names (NVDA), not the token being swapped (USDC).
+    const sell = editOpen(TAGGED, (b, at) => void (b[at.data + 8] = 1));
+    refuses(sell.execution, sell.intent, /sells from an account other than the user's own for the token being swapped/);
     // The user's stock account and USDC account swapped (accounts 10 and 11).
     const swapped = editOpen(FEE, (b, at) => swap(b, at.accounts, 10, 11));
     refuses(swapped.execution, swapped.intent, /spends from an account other than the user's own|pays an account other than the user's own/);
@@ -2652,5 +2653,96 @@ describe("checkExecution: Sunrise's order read (integrator fee, amount, the user
     b[fill + 7] ^= 1;
     tx.serialized = b.toString("base64");
     refuses(f.execution, f.intent, /makes a Sunrise call RAVN's swaps never make/);
+  });
+
+  // Sunrise's sells (0.4.50): real NVDA -> USDC orders of 2026-12-11 for Solana's docs example wallet, filled in them.
+  // The order holds 10 / 2 NVDA display-scaled (multiplier band 1.001116–1.001118): the most it takes, raw, is that
+  // over the band's low end, each fixture's inputAmount exactly. The 25 bp fee is the solver's own USDC transfer to
+  // RAVN's fee wallet, after its fill; the order's byte 58 stays 0.
+  const SELL_FEE = "-2 nvda->usdc sunrise (v1, a sell, RAVN's 25 bp integrator fee, filled in it)";
+  const SELL = "-2 nvda->usdc sunrise (v1, a sell, no fee, filled in it)";
+  const SELL_FILL = Buffer.from("e8a2402f21eb4612", "hex");
+
+  it("accepts a sell as built, and refuses it for another wallet or a smaller amount", () => {
+    for (const name of [SELL_FEE, SELL]) {
+      const f = editOpen(name, () => {});
+      expect(() => checkExecution(f.execution, f.intent)).not.toThrow();
+      refuses(f.execution, { ...f.intent, userAddress: OTHER }, /isn't signed by the user's wallet/);
+      refuses(f.execution, { ...f.intent, inputAmount: (BigInt(f.intent.inputAmount) - 1n).toString() }, /more of the token than the swap's amount/);
+    }
+  });
+
+  it("refuses a sell of another token, or from or into accounts not the user's own", () => {
+    const usdc = editOpen(SELL_FEE, () => {});
+    refuses(usdc.execution, { ...usdc.intent, inputToken: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" }, /sells from an account other than the user's own for the token being swapped/);
+    // The user's stock account and USDC account swapped (accounts 10 and 11).
+    const swapped = editOpen(SELL_FEE, (b, at) => swap(b, at.accounts, 10, 11));
+    refuses(swapped.execution, swapped.intent, /sells from an account other than the user's own/);
+    // Paid into the solver's USDC account (account 8) instead of the user's (11).
+    const paid = editOpen(SELL_FEE, (b, at) => void (b[at.accounts + 11] = b[at.accounts + 8]));
+    refuses(paid.execution, paid.intent, /pays an account other than the user's own/);
+    // The seller (account 9) another key: the order's own account.
+    const seller = editOpen(SELL, (b, at) => void (b[at.accounts + 9] = b[at.accounts + 0]));
+    refuses(seller.execution, seller.intent, /Sunrise order is for someone other than the user/);
+  });
+
+  it("refuses a sell laid out otherwise, naming a fee, or with a band that takes more", () => {
+    for (const [offset, value] of [[58, 25], [57, 0], [17, 0xe8], [33, 0xe8], [59, 1], [65, 1]] as const) {
+      const f = editOpen(SELL_FEE, (b, at) => void (b[at.data + offset] = value));
+      refuses(f.execution, f.intent, /isn't a sell laid out as RAVN's swaps make it/);
+    }
+    // The band's low end 0, or above its high end.
+    const zero = editOpen(SELL, (b, at) => void b.fill(0, at.data + 41, at.data + 49));
+    refuses(zero.execution, zero.intent, /isn't a sell laid out as RAVN's swaps make it/);
+    const inverted = editOpen(SELL, (b, at) => {
+      const low = Buffer.from(b.subarray(at.data + 41, at.data + 49));
+      b.copy(b, at.data + 41, at.data + 49, at.data + 57);
+      low.copy(b, at.data + 49);
+    });
+    const view = (f: typeof inverted) => Buffer.from((f.execution as { transaction: { serialized: string } }).transaction.serialized, "base64");
+    expect(view(inverted).readDoubleLE(view(inverted).indexOf(Buffer.from("4e2f3af51cf314c6", "hex")) + 41)).toBeGreaterThan(1.0011170);
+    refuses(inverted.execution, inverted.intent, /isn't a sell laid out as RAVN's swaps make it/);
+    // A lower low end (its top byte cleared: a tiny multiplier) takes far more than the swap's amount.
+    const lower = editOpen(SELL, (b, at) => void (b[at.data + 48] = 0x3e));
+    refuses(lower.execution, lower.intent, /more of the token than the swap's amount/);
+  });
+
+  it("allows a sell's fill only after a sell", () => {
+    // The buy's fill given the sell's id.
+    const f = fixture(FEE);
+    const tx = (f.execution as { transaction: { serialized: string } }).transaction;
+    const b = Buffer.from(tx.serialized, "base64");
+    const fill = b.indexOf(Buffer.from("c74b66f729eec29a", "hex"));
+    expect(fill > 0).toBe(true);
+    SELL_FILL.copy(b, fill);
+    tx.serialized = b.toString("base64");
+    refuses(f.execution, f.intent, /makes a Sunrise call RAVN's swaps never make/);
+    // A sell's fill with another id.
+    const s = fixture(SELL_FEE);
+    const stx = (s.execution as { transaction: { serialized: string } }).transaction;
+    const sb = Buffer.from(stx.serialized, "base64");
+    const sfill = sb.indexOf(SELL_FILL);
+    expect(sfill > 0).toBe(true);
+    sb[sfill + 7] ^= 1;
+    stx.serialized = sb.toString("base64");
+    refuses(s.execution, s.intent, /makes a Sunrise call RAVN's swaps never make/);
+  });
+
+  it("refuses a sell's fill naming an account its order doesn't, and a band too small to bound what's taken", () => {
+    // The fill's 26 accounts sit just before its id; its 13th is the user's USDC account (the open's 11th). Swapped for
+    // a key the open doesn't name (nor Sunrise's or Memo's program: the fill's 18th and 24th).
+    const f = editOpen(SELL_FEE, (b, at) => {
+      const fill = b.indexOf(SELL_FILL) - 26;
+      const opened = new Set(b.subarray(at.accounts, at.accounts + 23));
+      const known = [...opened, b[fill + 18], b[fill + 24]];
+      const other = [...Array(Math.max(...known)).keys()].find((k) => !known.includes(k));
+      expect(b[fill + 13]).toBe(b[at.accounts + 11]);
+      expect(other).toBeDefined();
+      b[fill + 13] = other!;
+    });
+    refuses(f.execution, f.intent, /Sunrise fill names an account its order doesn't/);
+    // The band's low end the smallest double: the scaled amount over it isn't a number of units.
+    const tiny = editOpen(SELL, (b, at) => void b.writeDoubleLE(5e-324, at.data + 41));
+    refuses(tiny.execution, tiny.intent, /isn't a sell laid out as RAVN's swaps make it/);
   });
 });
