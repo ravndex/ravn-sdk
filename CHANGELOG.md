@@ -18,7 +18,7 @@ second out of a USDC vault in the simulation.
   account it sells from, up to the swap's own amount. Nothing the user held before.
 - RAVN's guard between the two: the user's own account for a listed vault's token sent to itself (TransferChecked). It
   moves nothing and counts for nothing. RAVN sets it to what the account held plus what the swap sells, so the
-  transaction fails if the withdraw pays short (Kamino states no least payout).
+  transaction fails if the withdraw pays short (Kamino states no least payout). The check doesn't require it.
 
 ## @ravnexchange/sdk 0.4.50
 
