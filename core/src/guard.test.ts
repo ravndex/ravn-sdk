@@ -1625,6 +1625,9 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
     "-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)",
     "-2 jup->kv-re7usdc kamino (jupiter's swap, then the deposit, with a fee)",
     "-2 bonk->kv-stkusdc kamino (jupiter's swap, then the deposit)",
+    // Into Allez SOL: Jupiter pays the user's wrapped-SOL account, which RAVN closes back to the user after the deposit.
+    "-2 jup->kv-alsol kamino (jupiter's swap, then the deposit)",
+    "-2 jup->kv-alsol kamino (jupiter's swap, then the deposit, with a fee)",
   ];
   const JUP = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
   const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
@@ -1713,18 +1716,6 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
       const unlisted = edited(name, (_, __, ___, m) => (m.addressTableLookups[0].accountKey = new PublicKey(OTHER)));
       refuses(unlisted.execution, unlisted.intent, /Kamino vault call is into a vault RAVN doesn't list/);
     }
-  });
-
-  it("pays no SOL vault: RAVN swaps into none, so a swap paying the user's wrapped SOL into Allez SOL is refused", () => {
-    // JUP → RWA USDC with the vault loaded from Allez SOL's table, and the swap and the deposit both on the user's own
-    // wrapped-SOL account: every other condition holds.
-    const allezSol = KAMINO_VAULTS.get("A1so1bPD3W1TfeFwboDh8yfAAVaVtcdAYBYCjhg2mJQ")!;
-    const f = edited("-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)", (ixs, s, d, m) => {
-      m.addressTableLookups[0].accountKey = new PublicKey(allezSol.table);
-      const wsol = name(ixs, m, associatedTokenAddress(USER, allezSol.token, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")!);
-      ixs[s].accountKeyIndexes[2] = ixs[d].accountKeyIndexes[6] = wsol;
-    });
-    refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own for the token being swapped/);
   });
 
   it("reads shared_accounts_route_v2 too: the user at 1, the account it pays at 5, its amounts a byte later", () => {

@@ -392,7 +392,12 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       const at = (program: string) => ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === program);
       const swap = at("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
       const deposit = at("KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd");
-      const usdc = fixture(name).userTokenAccounts[USDC];
+      // The account the swap pays and the deposit takes from: the user's USDC, or wrapped SOL into Allez SOL. Wrapped SOL is
+      // SOL, so past the 0.02 SOL of rent the swap's budget allows beside it.
+      const usdc = keys[ixs[deposit].accountKeyIndexes[6]].toBase58();
+      const sol = name.includes("kv-alsol");
+      const extra = sol ? 20_000_001n : 1n;
+      const refusal = sol ? /simulated, sends more SOL than its account rent/ : /simulated, moves a token other than the one being swapped/;
       type Moved = { info: { source?: string; destination?: string; amount?: string; tokenAmount?: { amount: string } } };
       const moves = (f: ReturnType<typeof fixture>, at: number, side: "source" | "destination") =>
         f.simulation.innerInstructions.find((g) => g.index === at)!.instructions.map((i) => (i.parsed as Moved)?.info).filter((i) => i?.[side] === usdc);
@@ -403,29 +408,29 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
       const short = fixture(name);
       const into = moves(short, swap, "destination");
       const info = into.at(-1)!;
-      const less = (BigInt(info.amount ?? info.tokenAmount!.amount) - (sum(into) - sum(moves(short, deposit, "source")) + 1n)).toString();
+      const less = (BigInt(info.amount ?? info.tokenAmount!.amount) - (sum(into) - sum(moves(short, deposit, "source")) + extra)).toString();
       if (info.amount !== undefined) info.amount = less;
       else info.tokenAmount!.amount = less;
-      await refuses(short, /simulated, moves a token other than the one being swapped/);
+      await refuses(short, refusal);
 
       // What the swap paid is the deposit's alone, up to its own amount: one unit more out of the user's USDC in the deposit,
       // or any before it, is refused.
       const stated = Buffer.from(ixs[deposit].data).readBigUInt64LE(8);
       const more = fixture(name);
-      innerAt(more, deposit, tokenTransfer(usdc, ATTACKER, stated - sum(moves(more, deposit, "source")) + 1n));
-      await refuses(more, /simulated, moves a token other than the one being swapped/);
+      innerAt(more, deposit, tokenTransfer(usdc, ATTACKER, stated - sum(moves(more, deposit, "source")) + extra));
+      await refuses(more, refusal);
       const before = fixture(name);
-      innerAt(before, deposit - 1, tokenTransfer(usdc, ATTACKER, 1n));
-      await refuses(before, /simulated, moves a token other than the one being swapped/);
+      innerAt(before, deposit - 1, tokenTransfer(usdc, ATTACKER, extra));
+      await refuses(before, refusal);
       // A deposit stating 10 units less than the simulation shows it taking: the rest isn't the swap's to give.
       const understated = fixture(name);
       const t = (understated.execution as { transaction: { serialized: string } }).transaction;
       const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
       const data = Buffer.from(tx.message.compiledInstructions[deposit].data);
-      data.writeBigUInt64LE(stated - 10n, 8);
+      data.writeBigUInt64LE(stated - (sol ? extra : 10n), 8);
       tx.message.compiledInstructions[deposit].data = data;
       t.serialized = Buffer.from(tx.serialize()).toString("base64");
-      await refuses(understated, /simulated, moves a token other than the one being swapped/);
+      await refuses(understated, refusal);
     }
   });
 
@@ -459,7 +464,7 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
         ["a withdraw, not a deposit", (ixs, _, d) => write(ixs[d], (b) => Buffer.from("1383709baadc2239", "hex").copy(b))],
         ["a deposit from another account", (ixs, _, d) => (ixs[d].accountKeyIndexes[6] = ixs[d].accountKeyIndexes[7])],
       ] as [string, (ixs: Ix[], swap: number, deposit: number) => void][]) {
-        await expect(simulatedAlone(name, edit), `${name}: ${why}`).rejects.toThrow(/simulated, (moves|burns) a token other than the one being swapped/);
+        await expect(simulatedAlone(name, edit), `${name}: ${why}`).rejects.toThrow(/simulated, ((moves|burns) a token other than the one being swapped|sends more SOL than its account rent)/);
       }
     }
   });
@@ -483,6 +488,157 @@ describe("verifyExecution simulates Solana transactions on the integrator's RPC"
     innerAt(f, deposit, tokenTransfer(jup, ATTACKER, 1n));
     const serialized = Buffer.from(tx.serialize()).toString("base64");
     await expect(checkSolanaSimulation(serialized, f.intent, { url: RPC, fetch: simulated(f.simulation) })).rejects.toThrow(/simulated, moves more of the token than the swap's amount/);
+  });
+
+  describe("a Kamino withdraw, then Jupiter's swap of what it paid", () => {
+    const JUP = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+    const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+    const WITHDRAWS = FIXTURES.map((f) => f.name).filter((n) => n.includes("the withdraw, then jupiter's swap"));
+    // Out of a USDC vault the user's USDC account is in the answer, so what moves through it is read. Out of Allez SOL the
+    // wrapped-SOL account is opened and closed in the transaction, so the answer leaves it out.
+    const USDC_OUT = WITHDRAWS.filter((n) => !n.includes("kv-alsol"));
+    const SOL_OUT = WITHDRAWS.filter((n) => n.includes("kv-alsol"));
+    type Ix = { programIdIndex: number; accountKeyIndexes: number[]; data: Uint8Array };
+    type Moved = { source?: string; destination?: string; amount?: string; tokenAmount?: { amount: string } };
+    // The fixture's transaction, its withdraw and swap, and the account the withdraw pays (its account 5).
+    const parts = (f: ReturnType<typeof fixture>) => {
+      const t = (f.execution as { transaction: { serialized: string } }).transaction;
+      const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+      const { staticAccountKeys: keys, compiledInstructions: ixs } = tx.message;
+      const at = (program: string) => ixs.findIndex((ix) => keys[ix.programIdIndex].toBase58() === program);
+      const withdraw = at(KVAULT);
+      const swap = at(JUP);
+      const save = () => (t.serialized = Buffer.from(tx.serialize()).toString("base64"));
+      // route_v2: the user at 0, what it sells from at 1, its amounts at byte 8; shared_accounts_route_v2: 1, 2 and byte 9.
+      const shared = Buffer.from(ixs[swap].data).subarray(0, 8).toString("hex") === "d19853937cfed8e9";
+      const layout = shared ? { user: 1, source: 2, args: 9 } : { user: 0, source: 1, args: 8 };
+      const inAmount = Buffer.from(ixs[swap].data).readBigUInt64LE(layout.args);
+      return { tx, ixs: ixs as Ix[], withdraw, swap, save, layout, account: keys[ixs[withdraw].accountKeyIndexes[5]].toBase58(), inAmount };
+    };
+    const moves = (f: ReturnType<typeof fixture>, at: number, side: "source" | "destination", account: string) =>
+      (f.simulation.innerInstructions.find((g) => g.index === at)?.instructions ?? []).map((i) => (i.parsed as { info?: Moved })?.info).filter((i): i is Moved => i?.[side] === account);
+    const amountOf = (i: Moved) => BigInt(i.amount ?? i.tokenAmount!.amount);
+    const sum = (list: Moved[]) => list.reduce((n, i) => n + amountOf(i), 0n);
+    const setAmount = (i: Moved, n: bigint) => (i.amount !== undefined ? (i.amount = n.toString()) : (i.tokenAmount!.amount = n.toString()));
+    const write = (ix: Ix, change: (d: Buffer) => void) => {
+      const d = Buffer.from(ix.data);
+      change(d);
+      ix.data = d;
+    };
+    const tokenOther = /simulated, (moves|burns) a token other than the one being swapped/;
+
+    it("spends what the withdraw paid, up to the swap's amount: one unit more is the user's own, refused", async () => {
+      for (const name of USDC_OUT) {
+        const f = fixture(name);
+        const { withdraw, swap, account, inAmount } = parts(f);
+        const paid = sum(moves(f, withdraw, "destination", account));
+        const sold = sum(moves(f, swap, "source", account));
+        // RAVN's swap sells 3 bp under what the withdraw pays.
+        expect(sold <= inAmount && inAmount < paid).toBe(true);
+
+        // Selling one unit more than the withdraw paid, the swap's own amount raised to match.
+        const over = fixture(name);
+        const o = parts(over);
+        write(o.ixs[o.swap], (d) => d.writeBigUInt64LE(paid + 1n, o.layout.args));
+        o.save();
+        const out = moves(over, swap, "source", account).at(-1)!;
+        setAmount(out, amountOf(out) + (paid - sold) + 1n);
+        await refuses(over, tokenOther);
+
+        // Selling one unit more than the swap's own amount, though the withdraw paid more.
+        const past = fixture(name);
+        const p = moves(past, swap, "source", account).at(-1)!;
+        setAmount(p, amountOf(p) + (inAmount - sold) + 1n);
+        await refuses(past, tokenOther);
+
+        // Anything out of that account between the withdraw and the swap.
+        const between = fixture(name);
+        innerAt(between, swap - 1, tokenTransfer(account, ATTACKER, 1n));
+        await refuses(between, tokenOther);
+      }
+    });
+
+    it("adds up consecutive withdraws into the same account (Kamino splits a large one)", async () => {
+      for (const name of USDC_OUT) {
+        // The call just before the swap (opening the output's account) made a second withdraw of half the shares, half the
+        // payout moved to it.
+        const f = fixture(name);
+        const { ixs, withdraw, swap, save, account } = parts(f);
+        write(ixs[withdraw], (d) => d.writeBigUInt64LE(d.readBigUInt64LE(8) / 2n, 8));
+        ixs[swap - 1] = { ...ixs[withdraw] };
+        save();
+        const into = moves(f, withdraw, "destination", account).at(-1)!;
+        const half = amountOf(into) / 2n;
+        setAmount(into, amountOf(into) - half);
+        innerAt(f, swap - 1, tokenTransfer(ATTACKER, account, half));
+        await expect(verify(f)).resolves.toBeUndefined();
+      }
+    });
+
+    it("carries a withdraw's payment only to Jupiter's swap selling from that account, as simulated alone", async () => {
+      type Layout = ReturnType<typeof parts>["layout"];
+      const alone = (name: string, edit: (ixs: Ix[], withdraw: number, swap: number, layout: Layout) => void) => {
+        const f = fixture(name);
+        const p = parts(f);
+        edit(p.ixs, p.withdraw, p.swap, p.layout);
+        p.save();
+        return checkSolanaSimulation((f.execution as { transaction: { serialized: string } }).transaction.serialized, f.intent, { url: RPC, fetch: simulated(f.simulation) });
+      };
+      for (const name of USDC_OUT) {
+        await expect(alone(name, () => {})).resolves.toBeUndefined();
+        for (const [why, edit] of [
+          ["the swap signed by someone else", (ixs, w, s, l) => (ixs[s].accountKeyIndexes[l.user] = ixs[w].accountKeyIndexes[7])],
+          ["the swap selling from another account", (ixs, w, s, l) => (ixs[s].accountKeyIndexes[l.source] = ixs[w].accountKeyIndexes[7])],
+          ["another Jupiter call", (ixs, _, s) => write(ixs[s], (b) => b.fill(0, 0, 8))],
+          ["Jupiter's platform fee", (ixs, _, s, l) => write(ixs[s], (b) => b.writeUInt16LE(1, l.args + 18))],
+          ["a Jupiter call between", (ixs, _, s) => Object.assign(ixs[s - 1], { programIdIndex: ixs[s].programIdIndex, data: Buffer.alloc(8) })],
+          ["the withdraw paying another account", (ixs, w) => (ixs[w].accountKeyIndexes[5] = ixs[w].accountKeyIndexes[7])],
+          ["a deposit, not a withdraw", (ixs, w) => write(ixs[w], (b) => Buffer.from("4a7f805004ddc15b", "hex").copy(b))],
+        ] as [string, (ixs: Ix[], withdraw: number, swap: number, layout: Layout) => void][]) {
+          await expect(alone(name, edit), `${name}: ${why}`).rejects.toThrow(tokenOther);
+        }
+      }
+    });
+
+    it("out of Allez SOL, reads the wrapped SOL when the answer shows the user's account, past the rent it allows", async () => {
+      for (const name of SOL_OUT) {
+        // As if the user's wrapped-SOL account were already open: the answer lists it.
+        const shown = (f: ReturnType<typeof fixture>) => {
+          const { tx, account } = parts(f);
+          const accountIndex = tx.message.staticAccountKeys.findIndex((k) => k.toBase58() === account);
+          f.simulation.preTokenBalances.push({ accountIndex, mint: WSOL, owner: f.intent.userAddress, uiTokenAmount: { amount: "0" } });
+          return account;
+        };
+        const f = fixture(name);
+        shown(f);
+        await expect(verify(f)).resolves.toBeUndefined();
+        // The swap selling 0.02 SOL and a lamport more than the withdraw paid: past the rent the budget allows.
+        const over = fixture(name);
+        const account = shown(over);
+        const { withdraw, swap } = parts(over);
+        const paid = sum(moves(over, withdraw, "destination", account));
+        const out = moves(over, swap, "source", account).at(-1)!;
+        setAmount(out, amountOf(out) + (paid - sum(moves(over, swap, "source", account))) + 20_000_001n);
+        await refuses(over, /simulated, sends more SOL than its account rent/);
+      }
+    });
+
+    it("into Allez SOL from a wallet with no wrapped-SOL account: the account opened and closed in the transaction", async () => {
+      // The answer then leaves the account out, so what moves through it isn't read; the user's own SOL still can't reach it.
+      for (const name of ["jup->kv-alsol kamino (jupiter's swap, then the deposit)", "jup->kv-alsol kamino (jupiter's swap, then the deposit, with a fee)"]) {
+        const hidden = () => {
+          const f = fixture(name);
+          const at = [...f.simulation.preTokenBalances, ...f.simulation.postTokenBalances].find((b) => b.mint === WSOL && b.owner === f.intent.userAddress)!.accountIndex;
+          f.simulation.preTokenBalances = f.simulation.preTokenBalances.filter((b) => b.accountIndex !== at);
+          f.simulation.postTokenBalances = f.simulation.postTokenBalances.filter((b) => b.accountIndex !== at);
+          return f;
+        };
+        await expect(verify(hidden())).resolves.toBeUndefined();
+        const sends = hidden();
+        innerAt(sends, 0, { programId: SYSTEM, parsed: { type: "transfer", info: { source: USER, destination: fixture(name).userTokenAccounts[WSOL], lamports: 20_000_001 } } });
+        await refuses(sends, /simulated, sends more SOL than its account rent/);
+      }
+    });
   });
 
   it("still runs the structural check first: a transaction it refuses never reaches the RPC", async () => {

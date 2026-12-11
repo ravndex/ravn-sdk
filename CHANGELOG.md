@@ -3,6 +3,22 @@
 `@ravnexchange/sdk` (core) unless a package is named. Merging a version bump to `main` publishes it
 to npm (see `.github/workflows/publish-sdk.yml`).
 
+## @ravnexchange/sdk 0.4.51
+
+Two more Kamino shapes, each in one transaction. Another token into Allez SOL: Jupiter pays wrapped SOL, then the
+deposit, then RAVN closes the wrapped-SOL account back to the user. A vault out to another token: Kamino's withdraw,
+then Jupiter's swap of what it paid. 0.4.50 and older refuse the first in the check and the simulation, and the
+second out of a USDC vault in the simulation.
+
+### Added
+
+- A Kamino deposit into Allez SOL paid by Jupiter's swap, on the same terms as a USDC vault (`checkExecution`). The swap
+  pays the user's own wrapped-SOL account, and the deposit takes no more than the swap's floor.
+- With `guard.solanaRpcUrl`, Jupiter's swap right after a Kamino withdraw may sell what the withdraw paid into the
+  account it sells from, up to the swap's own amount. Nothing the user held before.
+- Its limit: Kamino states no least payout. If the vault pays less when the transaction lands than in the simulation,
+  the swap's fixed amount takes the rest from what the user already held of that token.
+
 ## @ravnexchange/sdk 0.4.50
 
 Sunrise's stock sells: a tokenized stock into USDC on Solana, racing the other venues. RAVN's API offers them to this
