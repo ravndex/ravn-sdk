@@ -100,7 +100,8 @@ function checkSpends(inputs: { value?: bigint; script?: string }[], outputs: Out
   if (networkFee > minVbytes * MAX_SATS_PER_VBYTE) fail("The Bitcoin network fee is absurdly high", { networkFee: networkFee.toString() });
 }
 
-// Far above any rate the network has needed (RAVN builds at mempool.space's half-hour rate).
+// Far above any rate the network has needed (RAVN builds at mempool.space's next-block rate, and /btc/speed-up caps a
+// replacement's rate here too).
 const MAX_SATS_PER_VBYTE = 1_000n;
 
 function fail(message: string, details: Record<string, unknown> = {}): never {

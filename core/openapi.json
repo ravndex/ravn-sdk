@@ -909,7 +909,7 @@
                   },
                   "psbt": {
                     "type": "string",
-                    "description": "Bitcoin, from a native SegWit (bc1q…) `userAddress`: the deposit (and your fee, when there is one) as a ready-to-sign PSBT, base64. Absent when it can't be built: pay `amount` to `address`, and `fee` as a second output of the same transaction, yourself."
+                    "description": "Bitcoin, from a native SegWit (bc1q…) `userAddress`: the deposit (and your fee, when there is one) as a ready-to-sign PSBT, base64, that signals replace-by-fee so the wallet can bump its fee. Absent when it can't be built: pay `amount` to `address`, and `fee` as a second output of the same transaction, yourself."
                   },
                   "transaction": {
                     "type": "string",
@@ -1810,6 +1810,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "VENUE_RATE_LIMITED: no route quoted, and a venue RAVN asked was rate-limiting RAVN, so it may have had one (whatever the other venues said); or UNAVAILABLE: RAVN can't check right now that your `call`'s target is the contract it reviewed. Retry the same request after `error.details.retryAfterSec`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2462,6 +2472,153 @@
           },
           "5XX": {
             "description": "Hinkal couldn't be reached or answer; retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/btc/speed-up": {
+      "post": {
+        "operationId": "btcSpeedUp",
+        "summary": "A faster copy of a stuck Bitcoin deposit, for the sender's wallet to sign",
+        "description": "For a Bitcoin deposit stuck unconfirmed, from a wallet with no Speed up of its own: a PSBT spending the same coins, with every output unchanged and in order except the sender's change, which pays the higher fee. Sign every input with the same wallet and broadcast it: it replaces the stuck transaction (only one of the two can confirm), and the deposit address still receives exactly its amount. Refused when the transaction has confirmed, doesn't signal replace-by-fee, has an output already spent (a CPFP child), spends more than one address or another kind than bc1q…/bc1p…, has no single change output back to the sender, or that change can't pay the higher fee and stay above dust.",
+        "tags": [
+          "Swap"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "txid": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "description": "The stuck transaction: unconfirmed, signalling replace-by-fee (as deposit.psbt does), sent from one bc1q… or bc1p… address with change back to it"
+                  },
+                  "feeRateSatsPerVb": {
+                    "description": "The new rate. Omit for mempool.space's next-block rate; it must be above what the stuck transaction pays",
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1000
+                  }
+                },
+                "required": [
+                  "txid"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The replacement, ready to sign",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "psbtBase64",
+                        "txid",
+                        "replacesTxid",
+                        "address",
+                        "feeRateSatsPerVb",
+                        "feeSats",
+                        "previousFeeSats",
+                        "changeSats"
+                      ],
+                      "properties": {
+                        "psbtBase64": {
+                          "type": "string",
+                          "description": "The replacement as an unsigned PSBT, base64."
+                        },
+                        "txid": {
+                          "type": "string",
+                          "description": "The replacement's id: signing doesn't change it."
+                        },
+                        "replacesTxid": {
+                          "type": "string",
+                          "description": "The stuck transaction it replaces."
+                        },
+                        "address": {
+                          "type": "string",
+                          "description": "The sender: every input is theirs."
+                        },
+                        "feeRateSatsPerVb": {
+                          "type": "number"
+                        },
+                        "feeSats": {
+                          "type": "string",
+                          "description": "The replacement's network fee, in satoshis."
+                        },
+                        "previousFeeSats": {
+                          "type": "string",
+                          "description": "What the stuck transaction pays."
+                        },
+                        "changeSats": {
+                          "type": "string",
+                          "description": "What comes back to the sender, after the higher fee."
+                        }
+                      }
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/Meta"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request, or a transaction this can't safely replace: `message` says why",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "x-api-key present but invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "mempool.space doesn't know the transaction: never sent, or already replaced",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "mempool.space couldn't be read; retry",
             "content": {
               "application/json": {
                 "schema": {
@@ -3289,6 +3446,16 @@
           },
           "404": {
             "description": "No liquidity for this pair/amount. `error.details` carries { routeType, eligibleVenues, excludedVenues }.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "VENUE_RATE_LIMITED: no route quoted, and a venue RAVN asked was rate-limiting RAVN, so it may have had one (whatever the other venues said). Not charged. Retry after `error.details.retryAfterSec`, with a new payment.",
             "content": {
               "application/json": {
                 "schema": {
