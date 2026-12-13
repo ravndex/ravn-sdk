@@ -102,13 +102,18 @@ export function checkSolanaTransaction(
         if (authority !== user) continue;
         const source = acct(0);
         const mint = kind === 12 ? acct(1) : undefined;
+        const dest = acct(kind === 3 ? 1 : 2);
+        // RAVN's guard after a Kamino withdraw: the user's own account for a listed vault's token, sent to itself. It moves
+        // nothing (the token program checks the balance first, so it fails if the withdraw paid short), so it counts for nothing.
+        if (kind === 12 && source !== undefined && source === dest && [...KAMINO_VAULTS.values()].some((v) => source === associatedTokenAddress(user, v.token, program) && (mint === undefined || mint === v.token))) {
+          continue;
+        }
         // A mint loaded from a lookup table is unknown: then the source must be the user's own
         // account for the input token (the token program refuses a mint that doesn't match it).
         const isInput =
           mint !== undefined ? mint === ctx.inputToken : source !== undefined && source === associatedTokenAddress(user, ctx.inputToken, program);
         if (!isInput) fail("The Solana transaction moves a token other than the one being swapped", { mint, source });
         const moved = u64(data, 1);
-        const dest = acct(kind === 3 ? 1 : 2);
         tokenOut += moved;
         if (dest !== undefined && ravn.has(dest)) toRavn += moved;
         if (strict) {
@@ -161,11 +166,11 @@ export function checkSolanaTransaction(
       const from = acct(deposit ? 6 : 7);
       const amount = u64(data, 8);
       if (owns(user, from, ctx.inputToken)) tokenOut += amount;
-      else if (deposit && vault.token !== WSOL_MINT && owns(user, from, vault.token)) {
+      else if (deposit && owns(user, from, vault.token)) {
         // Any token into a vault: Jupiter's swap, the last venue call before it, pays the user's own account for the vault's
-        // token at least its floor, or fails, and this deposit takes no more than that from it. One swap pays one deposit.
-        // What the swap sells, from the user's own account for the input token, counts toward the swap's amount instead.
-        // Not into a SOL vault: RAVN swaps into none (Jupiter would unwrap what it pays).
+        // token (into a SOL vault, the user's wrapped-SOL account) at least its floor, or fails, and this deposit takes no
+        // more than that from it. One swap pays one deposit. What the swap sells, from the user's own account for the input
+        // token, counts toward the swap's amount instead.
         if (!swap || swap.user !== user || swap.to !== from || (swap.mint !== undefined && swap.mint !== vault.token) || amount > swap.floor || !owns(user, swap.source, ctx.inputToken)) {
           fail("The Solana transaction's Kamino deposit takes more of the vault's token than a Jupiter swap just before it is sure to pay in", { from });
         }
@@ -397,18 +402,29 @@ export async function checkSolanaSimulation(
   // input, from that account, may spend it in a later instruction, up to its own amount, as Jupiter pays at least the
   // floor there or fails.
   let paying: { to: string; what: string; left: bigint } | undefined;
+  // What Kamino's withdraws paid the user's account for the vault's token (each one's account 5): Jupiter's swap selling
+  // from that account next may spend it, up to the swap's amount. Kamino states no least payout (it pays what the vault
+  // has), so this holds as the chain stands when simulated.
+  let withdrawn: { from: string; what: string; left: bigint } | undefined;
   msg.instructions.forEach((ix, n) => {
     const at = (i: number) => keys[ix.indexes[i]];
     received = new Map();
+    const vault = ix.program === KAMINO_VAULT_PROGRAM ? KAMINO_VAULTS.get(at(1)) : undefined;
+    // The vault's token as the simulation counts it: wrapped SOL is SOL.
+    const token = vault && (vault.token === WSOL_MINT ? "SOL" : vault.token);
     if (ix.program === KAMINO_VAULT_PROGRAM) {
       // A Kamino vault call's vault, as the RPC loads it: one RAVN lists.
-      const vault = KAMINO_VAULTS.get(at(1));
       if (!vault) fail("The Solana transaction, simulated, makes a Kamino vault call into a vault RAVN doesn't list", { vault: at(1) });
-      if (paying?.what === vault.token && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
+      if (paying && paying.what === token && vault.token !== ctx.inputToken && KAMINO_DEPOSITS.includes(anchorId(ix.data)) && at(6) === paying.to) {
         const amount = u64(ix.data, 8);
         received.set(paying.what, paying.left < amount ? paying.left : amount);
         paying = undefined;
       }
+    }
+    const route = ix.program === JUPITER_PROGRAM ? jupiterRoute(at, ix.data) : undefined;
+    if (ix.program === JUPITER_PROGRAM) {
+      if (withdrawn && route?.user === user && route.source === withdrawn.from) received.set(withdrawn.what, withdrawn.left < route.inAmount ? withdrawn.left : route.inAmount);
+      withdrawn = undefined;
     }
     // The transaction's own system and token calls (checkSolanaTransaction allowed only these kinds).
     const kind = ix.program === SYSTEM_PROGRAM ? u32(ix.data, 0) : ix.data[0];
@@ -465,8 +481,12 @@ export async function checkSolanaSimulation(
         fail("The Solana transaction, simulated, uses the user's authority over a stake account, program or lookup table", { program: call.programId });
       }
     }
+    if (token !== undefined && KAMINO_WITHDRAWS.includes(anchorId(ix.data))) {
+      // Consecutive withdraws into the same account add up (Kamino splits a large one across its markets).
+      const paid = received.get(token) ?? 0n;
+      withdrawn = { from: at(5), what: token, left: (withdrawn?.from === at(5) ? withdrawn.left : 0n) + paid };
+    }
     if (ix.program === JUPITER_PROGRAM) {
-      const route = jupiterRoute(at, ix.data);
       const what = route?.to !== undefined ? asset(route.to) : undefined;
       const paid = what !== undefined ? (received.get(what) ?? 0n) : 0n;
       paying = route?.to !== undefined && what !== undefined && route.user === user ? { to: route.to, what, left: paid < route.floor ? paid : route.floor } : undefined;

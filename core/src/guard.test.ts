@@ -1625,6 +1625,9 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
     "-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)",
     "-2 jup->kv-re7usdc kamino (jupiter's swap, then the deposit, with a fee)",
     "-2 bonk->kv-stkusdc kamino (jupiter's swap, then the deposit)",
+    // Into Allez SOL: Jupiter pays the user's wrapped-SOL account, which RAVN closes back to the user after the deposit.
+    "-2 jup->kv-alsol kamino (jupiter's swap, then the deposit)",
+    "-2 jup->kv-alsol kamino (jupiter's swap, then the deposit, with a fee)",
   ];
   const JUP = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
   const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
@@ -1715,18 +1718,6 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
     }
   });
 
-  it("pays no SOL vault: RAVN swaps into none, so a swap paying the user's wrapped SOL into Allez SOL is refused", () => {
-    // JUP → RWA USDC with the vault loaded from Allez SOL's table, and the swap and the deposit both on the user's own
-    // wrapped-SOL account: every other condition holds.
-    const allezSol = KAMINO_VAULTS.get("A1so1bPD3W1TfeFwboDh8yfAAVaVtcdAYBYCjhg2mJQ")!;
-    const f = edited("-2 jup->kv-usdc kamino (jupiter's swap, then the deposit)", (ixs, s, d, m) => {
-      m.addressTableLookups[0].accountKey = new PublicKey(allezSol.table);
-      const wsol = name(ixs, m, associatedTokenAddress(USER, allezSol.token, "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")!);
-      ixs[s].accountKeyIndexes[2] = ixs[d].accountKeyIndexes[6] = wsol;
-    });
-    refuses(f.execution, f.intent, /Kamino vault call takes from an account other than the user's own for the token being swapped/);
-  });
-
   it("reads shared_accounts_route_v2 too: the user at 1, the account it pays at 5, its amounts a byte later", () => {
     // RAVN's route_v2, rewritten as Jupiter's shared-accounts swap (its accounts and arguments moved, its route unchanged).
     const shared = (name: string, change: (ixs: MessageCompiledInstruction[], s: number, args: Buffer) => void = () => {}) =>
@@ -1750,6 +1741,66 @@ describe("checkExecution: Kamino deposits from any token, paid by Jupiter's swap
       ]) {
         const bad = shared(name, change);
         refuses(bad.execution, bad.intent, SWAP_PAID);
+      }
+    }
+  });
+});
+
+describe("checkExecution: RAVN's guard after a Kamino withdraw, the user's vault-token account sent to itself", () => {
+  // The withdraw pays what the vault has; the guard, a TransferChecked of what the account held plus what the swap sells,
+  // fails if it paid short (the token program checks the balance before a transfer to itself returns).
+  const GUARDED = [
+    "-2 kv-alusdc->jup kamino (the withdraw, then jupiter's swap)",
+    "-2 kv-stkusdc->sol kamino (the withdraw, then jupiter's swap, with a fee)",
+    "-2 kv-alsol->usdc kamino (the withdraw, then jupiter's swap)",
+    "-2 kv-alsol->bonk kamino (the withdraw, then jupiter's swap, with a fee)",
+    "-2 kv-stkusdc->bonk kamino (the withdraw, then jupiter's swap)",
+    // Kamino's `withdraw` drawing on the vault's lending markets past its idle cash (its reserve accounts after account 11).
+    "-2 kv-alusdc->sol kamino (a withdraw drawing on its lending markets, then jupiter's swap)",
+    "-2 kv-stkusdc->sol kamino (a withdraw drawing on its lending markets, then jupiter's swap, with a fee)",
+  ];
+  const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+  const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
+  type Ix = MessageCompiledInstruction;
+  // A fixture with its guard edited (`guard`, the withdraw's place `w`), written back by web3.js.
+  const guarded = (name: string, edit: (guard: Ix, ixs: Ix[], w: number) => void) => {
+    const f = fixture(name);
+    const t = (f.execution as { transaction: { serialized: string } }).transaction;
+    const tx = VersionedTransaction.deserialize(Buffer.from(t.serialized, "base64"));
+    const { compiledInstructions: ixs, staticAccountKeys: keys } = tx.message;
+    const program = (ix: Ix) => keys[ix.programIdIndex].toBase58();
+    const guard = ixs.filter((ix) => program(ix) === TOKEN && ix.data[0] === 12 && ix.accountKeyIndexes[0] === ix.accountKeyIndexes[2]);
+    expect(guard.length).toBe(1);
+    edit(guard[0], ixs, ixs.findIndex((ix) => program(ix) === KVAULT));
+    t.serialized = Buffer.from(tx.serialize()).toString("base64");
+    return f;
+  };
+
+  it("refuses one that moves anything, or isn't on the user's own account for a listed vault's token", () => {
+    for (const name of GUARDED) {
+      const other = /moves a token other than the one being swapped/;
+      for (const [why, edit, refusal] of [
+        // The withdraw's account 7 is the user's share account, 2 the vault's global config: neither is the guard's.
+        ["sent to another of the user's accounts", (g, ixs, w) => (g.accountKeyIndexes[2] = ixs[w].accountKeyIndexes[7]), other],
+        ["sent to someone else's", (g, ixs, w) => (g.accountKeyIndexes[2] = ixs[w].accountKeyIndexes[2]), other],
+        ["a named mint that isn't the vault's", (g, ixs, w) => (g.accountKeyIndexes[1] = ixs[w].accountKeyIndexes[0]), other],
+        [
+          "a plain Transfer to itself",
+          (g) => {
+            g.accountKeyIndexes = [g.accountKeyIndexes[0], g.accountKeyIndexes[0], g.accountKeyIndexes[3]];
+            g.data = Buffer.concat([Buffer.from([3]), Buffer.from(g.data).subarray(1, 9)]);
+          },
+          other,
+        ],
+        // The user's share account (the input's) sent to itself counts like any transfer of the input.
+        [
+          "the input's account sent to itself",
+          (g, ixs, w) => (g.accountKeyIndexes[0] = g.accountKeyIndexes[2] = ixs[w].accountKeyIndexes[7]),
+          /more of the token than the swap's amount/,
+        ],
+      ] as [string, (g: Ix, ixs: Ix[], w: number) => void, RegExp][]) {
+        const f = guarded(name, edit);
+        expect(() => checkExecution(f.execution, f.intent), `${name}: ${why}`).toThrow(refusal);
       }
     }
   });
