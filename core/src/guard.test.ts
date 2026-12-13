@@ -1755,6 +1755,9 @@ describe("checkExecution: RAVN's guard after a Kamino withdraw, the user's vault
     "-2 kv-alsol->usdc kamino (the withdraw, then jupiter's swap)",
     "-2 kv-alsol->bonk kamino (the withdraw, then jupiter's swap, with a fee)",
     "-2 kv-stkusdc->bonk kamino (the withdraw, then jupiter's swap)",
+    // Kamino's `withdraw` drawing on the vault's lending markets past its idle cash (its reserve accounts after account 11).
+    "-2 kv-alusdc->sol kamino (a withdraw drawing on its lending markets, then jupiter's swap)",
+    "-2 kv-stkusdc->sol kamino (a withdraw drawing on its lending markets, then jupiter's swap, with a fee)",
   ];
   const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
   const KVAULT = "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd";
