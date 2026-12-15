@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "RAVN Swap API",
-    "version": "2026-12-11",
+    "version": "2026-12-15",
     "description": "Cross-chain swap quoting and execution across 20 chains and every live venue (GET /api/v1/health lists them), including native (non-wrapped) Bitcoin as either source or destination. Free, 0% protocol fee. Two ways to call it: the REST API below (works with no signup, an optional x-api-key raises your rate limit) or the pay-per-call x402 variant (see the /api/v1/x402/* paths) for agents that skip API-key signup entirely.",
     "x-guidance": "Standard flow: POST /api/v1/quote to get a quoteToken and expected output for a swap between any two supported chains/tokens (including native Bitcoin as source or destination). Then POST /api/v1/execute with that quoteToken to receive one of three shapes tagged by executionType: TRANSACTION (sign & broadcast yourself), SIGNATURE (sign and POST to /api/v1/submit-signature, RAVN submits), or DEPOSIT (send the origin asset to the returned address); a Hinkal private quote first answers AUTHORIZE (have the paying wallet sign it and call /api/v1/execute again with authorization and signature, until the TRANSACTION comes back). Poll POST /api/v1/status with execute's quoteToken + statusRef (GET still works for small tokens). RAVN's multi-step routes (venue.id compose) list every venue they run through in hops[] (two or three) and return a packed statusRef — the user signs or sends only the first step. RAVN never custodies funds — execute only returns what the caller's own wallet needs to sign and broadcast.",
     "contact": {
@@ -346,7 +346,24 @@
               "string",
               "null"
             ],
-            "description": "USD value of the output. Null when it can't be priced."
+            "description": "USD value of the output, with `change` when there is one. Null when it can't be priced."
+          },
+          "change": {
+            "type": "object",
+            "properties": {
+              "amount": {
+                "type": "string"
+              },
+              "token": {
+                "$ref": "#/components/schemas/TokenDTO"
+              }
+            },
+            "required": [
+              "amount",
+              "token"
+            ],
+            "additionalProperties": false,
+            "description": "An Earn vault deposit from another token, or withdrawal to one (Kamino): the vault takes an exact amount, so a deposit takes the least its swap pays and what the swap pays above it (about 0.1%) comes back to the user's wallet in `token`; a withdrawal's swap sells a little under what the vault pays (about 0.03%), the rest left in the wallet. `amount` is the expected change, in `token`'s base units."
           },
           "estimatedTimeSeconds": {
             "type": "number"
