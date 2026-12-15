@@ -363,8 +363,13 @@ export interface components {
             } | null;
             /** @description USD value of the input. Null when it can't be priced. */
             inputUsd: string | null;
-            /** @description USD value of the output. Null when it can't be priced. */
+            /** @description USD value of the output, with `change` when there is one. Null when it can't be priced. */
             outputUsd: string | null;
+            /** @description An Earn vault deposit from another token, or withdrawal to one (Kamino): the vault takes an exact amount, so a deposit takes the least its swap pays and what the swap pays above it (about 0.1%) comes back to the user's wallet in `token`; a withdrawal's swap sells a little under what the vault pays (about 0.03%), the rest left in the wallet. `amount` is the expected change, in `token`'s base units. */
+            change?: {
+                amount: string;
+                token: components["schemas"]["TokenDTO"];
+            };
             estimatedTimeSeconds: number;
             /** @description True when the time is RAVN's estimate, not the venue's own figure. */
             estimatedTimeIsGuess: boolean;
